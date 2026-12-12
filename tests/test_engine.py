@@ -191,17 +191,20 @@ def fake_tiktok(monkeypatch, media_server, fixtures):
     ffmpeg("-f", "lavfi", "-i", "color=red:size=32x32", "-frames:v", "1", str(fixtures / "slide.jpg"))
     from yt_dlp.extractor.tiktok import TikTokIE
 
-    def post(with_sound):
+    slides = [{"imageURL": {"urlList": [f"{media_server}/missing.jpg", f"{media_server}/slide.jpg"]}},
+              {"imageURL": {"urlList": [f"{media_server}/slide.jpg"]}}]
+
+    def post(with_sound, count=2):
         def extract(self, url):
             formats = [{"format_id": "audio", "url": f"{media_server}/fixture.mp3", "ext": "mp3",
                         "vcodec": "none", "acodec": "mp3"}] if with_sound else []
-            return {"id": "7700000000000000001", "title": "Slides", "formats": formats}
+            # The cover yt-dlp embeds into the soundtrack; as a .jpg it is named <stem>.jpg on disk.
+            return {"id": "7700000000000000001", "title": "Slides", "formats": formats,
+                    "thumbnail": f"{media_server}/slide.jpg"}
         monkeypatch.setattr(TikTokIE, "_real_extract", extract)
+        images = {"imagePost": {"images": slides[:count]}}
+        monkeypatch.setattr(TikTokIE, "_extract_web_data_and_status", lambda *_: (images, 0), raising=False)
 
-    images = {"imagePost": {"images": [{"imageURL": {"urlList": [f"{media_server}/missing.jpg",
-                                                                 f"{media_server}/slide.jpg"]}},
-                                       {"imageURL": {"urlList": [f"{media_server}/slide.jpg"]}}]}}
-    monkeypatch.setattr(TikTokIE, "_extract_web_data_and_status", lambda *_: (images, 0), raising=False)
     return post
 
 
@@ -216,6 +219,8 @@ def test_slide_picking(spec, expected):
 def test_items_on_a_single_tiktok_post_mean_slides():
     request = Request("https://www.tiktok.com/@a/photo/7700000000000000001", items="1,5")
     assert (request.slides, request.items) == ("1,5", None)
+    with pytest.raises(ValueError, match="Pick slides"):
+        Request("https://www.tiktok.com/@a/photo/7700000000000000001", items="2:10")
     assert Request("https://www.tiktok.com/@a", items="1,5").items == "1,5"
 
 
@@ -225,9 +230,11 @@ def test_items_on_a_single_tiktok_post_mean_slides():
     (True, {"format": "mp3"}, [" 01.jpg", " 02.jpg", ".mp3"]),
     (True, {"slides": "-1", "sound": False}, [" 02.jpg"]),
     (False, {}, [" 01.jpg", " 02.jpg"]),
+    (True, {"count": 1}, [" 01.jpg", ".mp3"]),  # A lone slide must not collide with the soundtrack's cover.
 ])
 def test_slideshow_saves_images_and_sound_offline(fake_tiktok, with_sound, options, expected):
-    fake_tiktok(with_sound)
+    options = dict(options)
+    fake_tiktok(with_sound, options.pop("count", 2))
     fmt = options.get("format", "auto")
     url = "https://www.tiktok.com/@a/photo/7700000000000000001"
     result = engine.download(Request(url, new_only=True, **options))

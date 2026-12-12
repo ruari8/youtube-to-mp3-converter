@@ -65,9 +65,9 @@ def save(ydl: yt_dlp.YoutubeDL, info: dict[str, Any], stem: Path, saved: Callabl
                                           expected=True)
     stem.parent.mkdir(parents=True, exist_ok=True)
     for number in chosen:
-        # Keep the slide's own number in the name, so slide 5 is "05" even when it's the only one saved.
-        name = f"{stem.name} {number:02d}" if len(urls) > 1 else stem.name
-        saved(_fetch_first(ydl, urls[number - 1], stem.with_name(name)))
+        # Always numbered: slide 5 stays "05" when picked alone, and no slide can share a name with the
+        # cover yt-dlp writes for the soundtrack (<stem>.jpg), which it embeds and then deletes.
+        saved(_fetch_first(ydl, urls[number - 1], stem.with_name(f"{stem.name} {number:02d}")))
 
 
 def _fetch_first(ydl: yt_dlp.YoutubeDL, urls: list[str], stem: Path) -> Path:

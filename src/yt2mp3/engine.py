@@ -67,12 +67,12 @@ class Request:
                 list(PlaylistEntries.parse_playlist_items(self.items))
             except ValueError:
                 raise ValueError("Pick items like 1,3-5 or 2:10.") from None
-        if self.slides:
-            slideshow.pick(self.slides, 1)  # Raises ValueError for a malformed spec.
         if self.items and not self.slides and site_of(self.url) == "TikTok":
             # A single post has no "items" to pick from, so for a TikTok post they mean slides.
             object.__setattr__(self, "slides", self.items)
             object.__setattr__(self, "items", None)
+        if self.slides:
+            slideshow.pick(self.slides, 1)  # Raises ValueError for a malformed spec.
         if self.cookies_from_browser:
             browser = re.split(r"[:+]", self.cookies_from_browser)[0].lower()
             if browser not in SUPPORTED_BROWSERS:
