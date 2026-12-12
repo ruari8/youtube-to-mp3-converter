@@ -7,6 +7,7 @@ let ready = false;
 let job = null;
 let syncing = false;
 let submitting = false;
+let folder = 'Downloads / yt2mp3 / YouTube';
 const mode = () => document.querySelector('input[name=mode]:checked').value;
 const format = () => document.querySelector('input[name=format]:checked').value;
 
@@ -49,7 +50,7 @@ function updateControls() {
     flac: 'Larger audio files. FLAC preserves the decoded source; it cannot restore lost quality.',
     mp4: 'Video with audio, at the best available source quality.',
   }[format()];
-  $('destination').textContent = `Saves to Downloads / YouTube_${format().toUpperCase()}`;
+  $('destination').textContent = `Saves to ${folder}`;
   $('download').disabled = !ready || !video || job?.status === 'working' || submitting;
   $('download').textContent = job?.status === 'working' || submitting ? 'Working on your download…' : isClip ? '↓ Download clip' : '↓ Download full video';
   const start = parseTime($('start').value), end = parseTime($('end').value);
@@ -98,6 +99,7 @@ async function checkHelper() {
   try {
     const response = await request({ action: 'ping' });
     ready = response.status === 'ready';
+    if (response.folder) folder = response.folder.replace(/^\/Users\/[^/]+\//, '~/');
     $('connection').textContent = response.message;
     $('helper-error').textContent = ready ? '' : response.message;
   } catch (error) {

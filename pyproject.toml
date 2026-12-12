@@ -1,0 +1,45 @@
+[project]
+name = "yt2mp3"
+version = "2.0.0"
+description = "Save audio, video and slideshows from YouTube, TikTok, SoundCloud, X, Instagram and 1,800+ other sites"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{ name = "Ruari" }]
+dependencies = [
+    # [default] bundles the YouTube JS challenge solver; curl-cffi lets yt-dlp
+    # impersonate a browser, which TikTok and others increasingly require.
+    "yt-dlp[default,curl-cffi]>=2026.12.6",
+]
+
+[project.scripts]
+yt2mp3 = "yt2mp3.cli:main"
+
+[project.urls]
+Source = "https://github.com/ruari8/youtube-to-mp3-converter"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/yt2mp3"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "soundcut/tests"]
+addopts = "-m 'not live'"
+markers = ["live: hits real websites; run with -m live"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+# Sound Cut's server code matches what is deployed; keep its diff reviewable rather than reformatting it.
+"soundcut/**" = ["E501", "B905", "SIM117"]
