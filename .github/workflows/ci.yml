@@ -17,4 +17,4 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run pytest
-      - run: node --test tests/
+      - run: node --test tests/extension.test.mjs

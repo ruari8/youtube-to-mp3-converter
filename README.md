@@ -100,7 +100,7 @@ If YouTube says "Sign in to confirm you're not a bot", yt2mp3 retries once with 
 uv sync                    # creates .venv with dev tools
 uv run pytest              # offline suite: real yt-dlp + FFmpeg against a local server
 uv run pytest -m live      # real downloads from YouTube and TikTok
-node --test tests/         # extension time parsing
+node --test tests/extension.test.mjs   # extension time parsing
 uv run ruff check .
 ```
 
