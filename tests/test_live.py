@@ -33,3 +33,9 @@ def test_tiktok_account_latest_and_new_only(isolated_downloads):
     first = engine.download(Request("https://www.tiktok.com/@tiktok", limit=2, new_only=True))
     assert len(first.files) >= 2 and all(p.is_relative_to(isolated_downloads / "TikTok") for p in first.files)
     assert engine.download(Request("https://www.tiktok.com/@tiktok", limit=2, new_only=True)).files == []
+
+
+def test_tiktok_slideshow_single_slide_without_sound():
+    url = "https://www.tiktok.com/@themazziehq/photo/7701048758796061975?is_from_webapp=1&sender_device=pc"
+    result = engine.download(Request(url, slides="1", sound=False))
+    assert [path.name[-7:] for path in result.files] == [" 01.jpg"]

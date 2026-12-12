@@ -50,7 +50,7 @@ def test_one_failure_among_several_urls_exits_nonzero_and_shows_each_error_once(
 def test_partial_collection_failures_are_summarised(monkeypatch):
     code, _, output = run(monkeypatch, ["https://www.tiktok.com/@user"],
                           lambda _r, _listener: engine.Result(files=[Path("/a.mp4")], errors=["one failed"]))
-    assert code == 0 and "Saved 1 file(s); 1 failed." in output
+    assert code == 1 and "Saved 1 file(s); 1 failed." in output
 
 
 def test_invalid_combination_is_explained(monkeypatch):
@@ -61,3 +61,13 @@ def test_invalid_combination_is_explained(monkeypatch):
 def test_unknown_format_is_rejected_by_argparse(monkeypatch):
     code, _, output = run(monkeypatch, ["https://youtu.be/x", "-f", "ogg"], lambda _r, _listener: None)
     assert code == 2 and "invalid choice" in output
+
+
+def test_version_1_flags_still_work(monkeypatch):
+    ok = lambda _r, _listener: engine.Result(files=[Path("/a")])  # noqa: E731
+    _, [mp4], _ = run(monkeypatch, ["https://youtu.be/x", "--mp4", "--cookies-from-browser", "safari"], ok)
+    assert (mp4.format, mp4.cookies_from_browser) == ("mp4", "safari")
+    _, [mp3], _ = run(monkeypatch, ["https://youtu.be/x", "-q", "320"], ok)
+    assert (mp3.format, mp3.bitrate) == ("auto", 320)
+    _, [ig], _ = run(monkeypatch, ["https://www.instagram.com/p/x/", "--ig-index", "1,3"], ok)
+    assert ig.items == "1,3"

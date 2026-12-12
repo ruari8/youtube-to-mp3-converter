@@ -10,8 +10,8 @@ I mostly use it to turn YouTube concert clips into MP3s for Spotify's Local File
 | --- | --- |
 | A YouTube or SoundCloud link | MP3 (default), M4A, FLAC, WAV, or MP4 with `-f mp4` |
 | A TikTok, X, Instagram or other video link | MP4 (default), or just the audio with `-f mp3` |
-| A TikTok slideshow (photo post) | Every image as a JPG, plus the sound when TikTok offers it |
-| An account, channel or playlist | Everything on it, or the newest N with `-n N`, or picked items with `--items 1,3-5` |
+| A TikTok slideshow (photo post) | Every image, plus the sound when TikTok offers it. Pick slides with `--slides 1,5`; skip the sound with `--no-sound` |
+| An account, channel or playlist | Everything on it, the newest N with `-n N` (any number), or picked items with `--items 1,3-5` |
 | The same account again with `--new-only` | Only posts you haven't downloaded yet |
 
 What it can't do:
@@ -45,12 +45,14 @@ yt2mp3 "https://youtu.be/dQw4w9WgXcQ" -b 320 -o ~/Music/Local # 320 kbps, into a
 yt2mp3 "https://www.tiktok.com/@user/video/123"               # MP4
 yt2mp3 "https://www.tiktok.com/@user/video/123" -f mp3        # just the sound
 yt2mp3 "https://www.tiktok.com/@user/photo/123"               # slideshow images (+ sound)
+yt2mp3 "https://www.tiktok.com/@user/photo/123" --slides 1 --no-sound   # just the first image
+yt2mp3 "https://www.tiktok.com/@user/photo/123" --slides 2-4,-1         # slides 2 to 4 and the last one
 yt2mp3 "https://www.tiktok.com/@user" -n 10                   # newest 10 posts on an account
 yt2mp3 "https://www.tiktok.com/@user" --new-only              # everything you don't already have
 yt2mp3 "https://x.com/user/status/123" "https://youtu.be/…"   # several links at once
 ```
 
-Run `yt2mp3 --help` for every option.
+Run `yt2mp3 --help` for every option. `--subs` (MP4 only) embeds English subtitles and also leaves an `.srt` file next to the video.
 
 Files go to `~/Downloads/yt2mp3/<site>/`, with accounts and playlists in their own subfolder. Set `YT2MP3_DIR` to change the root, or use `-o` for a single run. Filenames end with the post's ID, so the same title from two posts never collides.
 
@@ -60,7 +62,9 @@ Files go to `~/Downloads/yt2mp3/<site>/`, with accounts and playlists in their o
 yt2mp3 web
 ```
 
-Opens `http://127.0.0.1:8008/`: paste a link, pick a format, and download. It saves to the same folders as the command. `yt2mp3 web --host 0.0.0.0` lets your phone use it over your home network.
+Opens `http://127.0.0.1:8008/`: paste a link, pick a format, and download. It saves to the same folders as the command.
+
+`yt2mp3 web --host 0.0.0.0` lets your phone use it over your network. Only do that on a network you trust: anyone on it can start downloads and fetch what you've downloaded through the page.
 
 ## Chrome side panel (macOS)
 
@@ -71,6 +75,14 @@ Cut a clip out of the YouTube video you're watching, to the millisecond, and sav
 3. Pin **yt2mp3 · Clip & save**, open a YouTube video and click it.
 
 Chrome starts the helper itself when you download; nothing needs to stay running. Clips save to `~/Downloads/yt2mp3/YouTube/`. After changing the Python code, run `uv tool install --force .` again; after changing the extension, click **Reload** on its card.
+
+## Changed in 2.0
+
+- Downloads go to `~/Downloads/yt2mp3/<site>/` instead of `~/Downloads/YouTube_MP3` and friends. If Spotify watches an old folder, point it at the new one or pass `-o`.
+- Filenames end with ` [<post id>]`. Spotify shows the embedded title tag, not the filename.
+- `-f mp4` / `-f flac` / `-b 320` replace `--mp4` / `--flac` / `-q 320`; the old spellings still work.
+- Instagram carousels download every item by default; pick with `--items`.
+- `yt2mp3-web` still works; `yt2mp3 web` is the new spelling.
 
 ## When downloads break
 

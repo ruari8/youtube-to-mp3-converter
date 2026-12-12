@@ -16,6 +16,7 @@ examples:
   yt2mp3 https://www.tiktok.com/@user/video/123          MP4 (default for everything else)
   yt2mp3 https://www.tiktok.com/@user/video/123 -f mp3   just the audio
   yt2mp3 https://www.tiktok.com/@user/photo/123          slideshow: every image + the sound
+  yt2mp3 https://www.tiktok.com/@user/photo/123 --slides 1,5 --no-sound
   yt2mp3 https://www.tiktok.com/@user -n 10              latest 10 posts from an account
   yt2mp3 https://www.tiktok.com/@user --new-only         everything not already downloaded
   yt2mp3 "https://youtube.com/playlist?list=..." --items 1,3-5
@@ -38,12 +39,22 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--output", type=Path, help=f"save here (default: {engine.default_root()}/<site>)")
     p.add_argument("-n", "--limit", type=int, metavar="N", help="accounts/playlists: only the first N (newest) posts")
     p.add_argument("--items", metavar="SPEC", help="accounts/playlists/carousels: pick items, e.g. 1,3-5")
+    p.add_argument("--slides", metavar="SPEC", help="slideshows: which images, e.g. 1,5 or 2-4 or -1 (last)")
+    p.add_argument("--no-sound", action="store_true", help="slideshows: save the images only")
     p.add_argument("--new-only", action="store_true",
                    help="skip anything already downloaded with --new-only into the same folder")
     p.add_argument("--subs", action="store_true", help="MP4: embed English subtitles (and keep an .srt)")
     p.add_argument("--cookies", metavar="BROWSER",
                    help="use your browser's logins (chrome, safari, firefox…) for private or age-gated posts")
     p.add_argument("-V", "--version", action="version", version=f"yt2mp3 {__version__}")
+    # Spellings from yt2mp3 1.x, kept working but out of --help.
+    hidden = argparse.SUPPRESS
+    p.add_argument("--mp4", dest="format", action="store_const", const="mp4", help=hidden)
+    p.add_argument("--flac", dest="format", action="store_const", const="flac", help=hidden)
+    p.add_argument("-q", "--quality", dest="bitrate", type=int, choices=engine.BITRATES, help=hidden)
+    p.add_argument("--cookies-from-browser", dest="cookies", help=hidden)
+    p.add_argument("--ig-index", dest="items", help=hidden)
+    p.add_argument("--ig-all", action="store_true", help=hidden)  # Every carousel item is now the default.
     return p
 
 
@@ -103,7 +114,8 @@ def main(argv: list[str] | None = None) -> None:
         try:
             request = engine.Request(
                 url, format=args.format, bitrate=args.bitrate, output=args.output, limit=args.limit,
-                items=args.items, new_only=args.new_only, subtitles=args.subs, cookies_from_browser=args.cookies)
+                items=args.items, new_only=args.new_only, subtitles=args.subs, cookies_from_browser=args.cookies,
+                slides=args.slides, sound=not args.no_sound)
             result = engine.download(request, show)
         except ValueError as error:
             show({"type": "error", "message": str(error)})
@@ -117,4 +129,5 @@ def main(argv: list[str] | None = None) -> None:
                 show({"type": "warning", "message": "Nothing new to download."})
             elif result.errors:
                 show({"type": "warning", "message": f"Saved {len(result.files)} file(s); {len(result.errors)} failed."})
+                failures += 1
     sys.exit(1 if failures else 0)

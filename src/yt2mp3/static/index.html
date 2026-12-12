@@ -90,7 +90,7 @@
       <label class="check" id="subs-field"><input id="subtitles" type="checkbox"> English subtitles</label>
     </div>
     <details>
-      <summary>Accounts, playlists and carousels</summary>
+      <summary>Accounts, playlists and slideshows</summary>
       <div class="row">
         <label class="field">Newest posts only
           <input id="limit" type="number" min="1" placeholder="All">
@@ -100,6 +100,12 @@
         </label>
       </div>
       <label class="check"><input id="new-only" type="checkbox"> Skip posts I've already downloaded</label>
+      <div class="row">
+        <label class="field">Slideshow images
+          <input id="slides" type="text" placeholder="All, or e.g. 1,5 or 2-4">
+        </label>
+        <label class="check"><input id="no-sound" type="checkbox"> Images only, no sound</label>
+      </div>
     </details>
     <button class="primary" id="go" type="submit">Download</button>
     <p id="error" role="alert" hidden></p>
@@ -131,6 +137,8 @@ refresh();
 fetch('/api/info').then((r) => r.json()).then((info) => {
   $('footer').textContent = `Files are saved to ${info.folder} · yt2mp3 ${info.version}`;
 });
+// Reloading the page keeps showing downloads that are still running or recently finished.
+fetch('/api/jobs').then((r) => r.json()).then((jobs) => jobs.forEach(track));
 
 $('form').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -143,6 +151,7 @@ $('form').addEventListener('submit', async (event) => {
         url: $('url').value, format: format(), bitrate: Number($('bitrate').value),
         subtitles: format() === 'mp4' && $('subtitles').checked,
         limit: $('limit').value || null, items: $('items').value || null, newOnly: $('new-only').checked,
+        slides: $('slides').value || null, sound: !$('no-sound').checked,
       }),
     });
     const body = await response.json();

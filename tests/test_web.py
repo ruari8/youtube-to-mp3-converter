@@ -61,12 +61,15 @@ def test_page_and_info(server):
 
 def test_job_lifecycle_and_download_of_its_files(server):
     status, _, body = server("POST", "/api/jobs", {"url": "https://youtu.be/jNQXAC9IVRw", "format": "mp3",
-                                                    "bitrate": 320, "limit": "5", "newOnly": True})
+                                                    "bitrate": 320, "limit": "5", "newOnly": True,
+                                                    "slides": "1,5", "sound": False})
     assert status == 202
     job = wait_for(server, json.loads(body)["id"])
     assert job["status"] == "done" and job["title"] == "Song" and job["message"] == "Saved 1 file"
     request = server.requests[-1]
     assert (request.format, request.bitrate, request.limit, request.new_only) == ("mp3", 320, 5, True)
+    assert (request.slides, request.sound) == ("1,5", False)
+    assert [j["id"] for j in json.loads(server("GET", "/api/jobs")[2])] == [job["id"]]
     status, headers, data = server("GET", job["files"][0]["url"])
     assert status == 200 and data == b"ID3 fake mp3" and "attachment" in headers["Content-Disposition"]
     assert server("GET", f"/files/{job['id']}/1/other.mp3")[0] == 404

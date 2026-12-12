@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 import yt_dlp
-from conftest import needs_ffmpeg
+from conftest import ffmpeg, needs_ffmpeg
 
 from yt2mp3 import engine, slideshow
 from yt2mp3.engine import Request
@@ -57,6 +57,7 @@ def test_sites_are_matched_by_extractor_not_by_substring():
 
 @pytest.mark.parametrize("bad", [
     {"format": "exe"}, {"bitrate": 999}, {"limit": 0}, {"format": "mp3", "subtitles": True},
+    {"items": "abc"}, {"items": "1,,2"}, {"cookies_from_browser": "brave2"}, {"slides": "first"},
 ])
 def test_invalid_requests_are_rejected(bad):
     with pytest.raises(ValueError):
@@ -85,7 +86,8 @@ def test_collections_limit_pick_and_archive(tmp_path):
     assert engine.yt_dlp_options(Request(url, limit=10))["playlist_items"] == "1:10"
     assert engine.yt_dlp_options(Request(url, limit=10, items="2,4-6"))["playlist_items"] == "2,4-6"
     options = engine.yt_dlp_options(Request(url, new_only=True, output=tmp_path))
-    assert options["download_archive"] == str(tmp_path / ".yt2mp3-archive.txt")
+    assert options["download_archive"] == str(tmp_path / ".yt2mp3-archive-mp4.txt")
+    assert Request(url, cookies_from_browser="chrome:Profile 1").cookies_from_browser == "chrome:Profile 1"
     assert options["outtmpl"]["default"].startswith(str(tmp_path))
 
 
@@ -138,13 +140,102 @@ def test_new_only_with_nothing_new_is_not_a_failure(monkeypatch):
         engine.download(Request("https://www.tiktok.com/@tiktok"))
 
 
-def test_slideshow_media_urls_keep_slide_order():
+def test_slideshow_image_urls_keep_slide_order_and_mirrors():
     post = {"imagePost": {"images": [{"imageURL": {"urlList": ["https://a/1.jpeg", "https://b/1.jpeg"]}},
                                      {"imageURL": {"urlList": []}},
-                                     {"imageURL": {"urlList": ["https://a/2.jpeg"]}}]},
-            "music": {"playUrl": "https://a/sound.mp3"}}
-    assert slideshow.media_urls(post) == (["https://a/1.jpeg", "https://a/2.jpeg"], "https://a/sound.mp3")
-    assert slideshow.media_urls({"music": {"playUrl": ""}}) == ([], None)
+                                     {"imageURL": {"urlList": ["https://a/2.jpeg"]}}]}}
+    assert slideshow.image_urls(post) == [["https://a/1.jpeg", "https://b/1.jpeg"], ["https://a/2.jpeg"]]
+    assert slideshow.image_urls({}) == []
+
+
+def test_errors_are_plain_text_even_in_a_colour_terminal():
+    assert engine.yt_dlp_options(Request("https://youtu.be/x"))["color"] == {"stdout": "never", "stderr": "never"}
+
+
+def test_missing_ffmpeg_is_explained(monkeypatch):
+    monkeypatch.setattr(engine.shutil, "which", lambda tool: None)
+    with pytest.raises(engine.DownloadFailed, match="brew install ffmpeg"):
+        engine.download(Request("https://youtu.be/x"))
+
+
+def test_failed_cookie_retry_keeps_the_bot_check_advice(monkeypatch):
+    def fake_run(request, listener):
+        if request.cookies_from_browser:
+            return engine.Result(errors=["Could not copy Chrome cookie database"])
+        return engine.Result(errors=["Sign in to confirm you're not a bot"])
+
+    monkeypatch.setattr(engine, "_run", fake_run)
+    with pytest.raises(engine.DownloadFailed, match="(?s)not a bot.*VPN"):
+        engine.download(Request("https://youtu.be/x"))
+
+
+def test_retry_does_not_list_a_file_twice(monkeypatch):
+    first = engine.Result(files=[Path("/a.mp3")], errors=["Sign in to confirm you're not a bot"])
+    second = engine.Result(files=[Path("/a.mp3"), Path("/b.mp3")])
+    monkeypatch.setattr(engine, "_run", lambda request, _l: second if request.cookies_from_browser else first)
+    assert engine.download(Request("https://youtu.be/x")).files == [Path("/a.mp3"), Path("/b.mp3")]
+
+
+def test_live_streams_are_refused_with_a_reason():
+    result = engine.Result()
+    check = engine._match_filter(result, lambda event: None)
+    assert check({"title": "Launch", "is_live": True})
+    assert check({"title": "Launch", "live_status": "is_live"}, incomplete=True)
+    assert result.errors == ["Launch is live. Download it once the stream has ended."]
+    assert check({"title": "VOD", "live_status": "was_live"}) is None
+
+
+@pytest.fixture
+def fake_tiktok(monkeypatch, media_server, fixtures):
+    """A TikTok photo post served from the local test server, so the real yt-dlp pipeline runs offline."""
+    ffmpeg("-f", "lavfi", "-i", "color=red:size=32x32", "-frames:v", "1", str(fixtures / "slide.jpg"))
+    from yt_dlp.extractor.tiktok import TikTokIE
+
+    def post(with_sound):
+        def extract(self, url):
+            formats = [{"format_id": "audio", "url": f"{media_server}/fixture.mp3", "ext": "mp3",
+                        "vcodec": "none", "acodec": "mp3"}] if with_sound else []
+            return {"id": "7700000000000000001", "title": "Slides", "formats": formats}
+        monkeypatch.setattr(TikTokIE, "_real_extract", extract)
+
+    images = {"imagePost": {"images": [{"imageURL": {"urlList": [f"{media_server}/missing.jpg",
+                                                                 f"{media_server}/slide.jpg"]}},
+                                       {"imageURL": {"urlList": [f"{media_server}/slide.jpg"]}}]}}
+    monkeypatch.setattr(TikTokIE, "_extract_web_data_and_status", lambda *_: (images, 0), raising=False)
+    return post
+
+
+@pytest.mark.parametrize(("spec", "expected"), [
+    (None, [1, 2, 3, 4, 5]), ("1,5", [1, 5]), ("2-4", [2, 3, 4]), ("4-", [4, 5]), ("-1", [5]),
+    ("1, 1, 9", [1]), ("5,1", [5, 1]),
+])
+def test_slide_picking(spec, expected):
+    assert slideshow.pick(spec, 5) == expected
+
+
+def test_items_on_a_single_tiktok_post_mean_slides():
+    request = Request("https://www.tiktok.com/@a/photo/7700000000000000001", items="1,5")
+    assert (request.slides, request.items) == ("1,5", None)
+    assert Request("https://www.tiktok.com/@a", items="1,5").items == "1,5"
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(("with_sound", "options", "expected"), [
+    (True, {}, [" 01.jpg", " 02.jpg", ".mp3"]),
+    (True, {"format": "mp3"}, [" 01.jpg", " 02.jpg", ".mp3"]),
+    (True, {"slides": "-1", "sound": False}, [" 02.jpg"]),
+    (False, {}, [" 01.jpg", " 02.jpg"]),
+])
+def test_slideshow_saves_images_and_sound_offline(fake_tiktok, with_sound, options, expected):
+    fake_tiktok(with_sound)
+    fmt = options.get("format", "auto")
+    url = "https://www.tiktok.com/@a/photo/7700000000000000001"
+    result = engine.download(Request(url, new_only=True, **options))
+    names = sorted(path.name for path in result.files)
+    assert names == sorted(f"Slides [7700000000000000001]{end}" for end in expected)
+    assert all(path.is_file() for path in result.files)
+    again = engine.download(Request("https://www.tiktok.com/@a/video/7700000000000000001", format=fmt, new_only=True))
+    assert again.files == []
 
 
 @needs_ffmpeg

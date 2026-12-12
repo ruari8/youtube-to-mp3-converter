@@ -6,6 +6,8 @@ import argparse
 import contextlib
 import itertools
 import json
+import socket
+import sys
 import threading
 import webbrowser
 from dataclasses import dataclass, field
@@ -96,9 +98,8 @@ def make_handler(jobs: Jobs, allowed_hosts: set[str]) -> type[BaseHTTPRequestHan
             pass
 
         def host_ok(self) -> bool:
-            # Rejects DNS-rebinding pages that resolve their own domain to 127.0.0.1.
-            host = urlparse(f"//{self.headers.get('Host', '')}").hostname
-            return "*" in allowed_hosts or host in allowed_hosts
+            # Rejects DNS-rebinding pages that point their own domain at this machine.
+            return urlparse(f"//{self.headers.get('Host', '')}").hostname in allowed_hosts
 
         def send_json(self, status: int, body: Any) -> None:
             data = json.dumps(body).encode()
@@ -124,6 +125,8 @@ def make_handler(jobs: Jobs, allowed_hosts: set[str]) -> type[BaseHTTPRequestHan
             elif path == "/api/info":
                 self.send_json(200, {"version": __version__, "folder": str(engine.default_root()),
                                      "formats": engine.FORMATS, "bitrates": engine.BITRATES})
+            elif path == "/api/jobs":
+                self.send_json(200, [job.public() for job in jobs.jobs.copy().values()])
             elif path.startswith("/api/jobs/"):
                 job = jobs.get(path.removeprefix("/api/jobs/"))
                 self.send_json(200, job.public()) if job else self.send_json(404, {"error": "Unknown job."})
@@ -144,7 +147,7 @@ def make_handler(jobs: Jobs, allowed_hosts: set[str]) -> type[BaseHTTPRequestHan
             self.send_header("Content-Length", str(target.stat().st_size))
             self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(target.name)}")
             self.end_headers()
-            with target.open("rb") as source:
+            with target.open("rb") as source, contextlib.suppress(BrokenPipeError, ConnectionResetError):
                 while chunk := source.read(1 << 16):
                     self.wfile.write(chunk)
 
@@ -176,20 +179,44 @@ def parse_job(body: Any) -> engine.Request:
     return engine.Request(
         url, format=str(body.get("format", "auto")), bitrate=int(body.get("bitrate", 192)),
         limit=int(limit) if limit not in (None, "") else None, items=str(body.get("items") or "") or None,
-        new_only=body.get("newOnly") is True, subtitles=body.get("subtitles") is True)
+        new_only=body.get("newOnly") is True, subtitles=body.get("subtitles") is True,
+        slides=str(body.get("slides") or "") or None, sound=body.get("sound") is not False)
+
+
+def local_names() -> set[str]:
+    """Names and addresses other devices on the network can use to reach this machine."""
+    names = {socket.gethostname().lower(), socket.gethostname().lower().removesuffix(".local") + ".local"}
+    with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect(("192.0.2.1", 9))  # No packet is sent; this just picks the LAN interface.
+        names.add(probe.getsockname()[0])
+    with contextlib.suppress(OSError):
+        names.update(info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None))
+    return names
 
 
 def main(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(prog="yt2mp3 web", description="Open the local web UI.")
-    parser.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to allow other devices on your network")
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="use 0.0.0.0 to let other devices on your network use it (anyone on it can)")
     parser.add_argument("--port", type=int, default=8008)
+    parser.add_argument("--allow-host", action="append", default=[], metavar="NAME",
+                        help="another hostname the page may be opened as")
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args(argv)
-    allowed = {"*"} if args.host in ("0.0.0.0", "::") else {args.host, "localhost", "127.0.0.1"}
+    shared = args.host in ("0.0.0.0", "::")
+    allowed = {args.host, "localhost", "127.0.0.1", *args.allow_host} | (local_names() if shared else set())
     server = ThreadingHTTPServer((args.host, args.port), make_handler(Jobs(), allowed))
-    address = f"http://{'127.0.0.1' if '*' in allowed else args.host}:{server.server_port}/"
+    address = f"http://{'127.0.0.1' if shared else args.host}:{server.server_port}/"
     print(f"yt2mp3 web UI: {address}  (saving to {engine.default_root()}; Ctrl+C to stop)")
+    if shared:
+        lan = sorted(name for name in allowed if name[0].isdigit() and name != "127.0.0.1")
+        print(f"On your network: {', '.join(f'http://{n}:{server.server_port}/' for n in lan)}")
     if not args.no_browser:
         webbrowser.open(address)
     with contextlib.suppress(KeyboardInterrupt):
         server.serve_forever()
+
+
+def entry() -> None:
+    """The `yt2mp3-web` command from yt2mp3 1.x."""
+    main(sys.argv[1:])
