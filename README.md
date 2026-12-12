@@ -1,261 +1,118 @@
 # yt2mp3
 
-A small local media downloader for saving online audio/video into files that are easy to keep in a personal library.
+Save audio, video and slideshows from YouTube, TikTok, SoundCloud, X, Instagram and the 1,800+ other sites [yt-dlp](https://github.com/yt-dlp/yt-dlp) supports. Comes as a command, a small local web page, and a Chrome side panel for cutting exact clips out of YouTube videos.
 
-I mostly use it to turn YouTube concert clips and live sessions into MP3 files, then add those files to Spotify via Local Files. The CLI also supports YouTube MP4/FLAC, SoundCloud MP3, X/Twitter videos, Instagram posts/carousels, and a lightweight local web UI.
+I mostly use it to turn YouTube concert clips into MP3s for Spotify's Local Files. MP3s are tagged with title, artist and cover art, so they look right in Spotify.
 
-## Features
+## What it does
 
-- YouTube to MP3, FLAC, or MP4
-- SoundCloud to MP3
-- X/Twitter video downloads
-- Instagram post and carousel downloads
-- Optional local web UI backed by a stdlib-only Python server
-- Configurable output folders
-- Browser-cookie fallback for YouTube bot-detection errors
-
-## Requirements
-
-- Python 3.10+
-- FFmpeg and FFprobe on your `PATH`
-- Deno 2.3+ on your `PATH` for YouTube JavaScript challenges
-- `yt-dlp[default]>=2026.8.19`, including the YouTube challenge solver
-
-Install FFmpeg and Deno:
-
-```bash
-# macOS
-brew install ffmpeg deno
-
-# Ubuntu/Debian
-sudo apt update
-sudo apt install ffmpeg
-```
-
-On Linux, follow the [Deno installation instructions](https://docs.deno.com/runtime/getting_started/installation/) to install Deno.
-
-## Setup
-
-```bash
-git clone https://github.com/ruari8/youtube-to-mp3-converter.git
-cd youtube-to-mp3-converter
-
-python3 -m venv venv
-source venv/bin/activate
-
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-python -m pip install -e .
-```
-
-After editable install, the `yt2mp3` command is available from the active virtualenv.
-
-## CLI Usage
-
-Download a YouTube video as MP3:
-
-```bash
-yt2mp3 "https://www.youtube.com/watch?v=VIDEO_ID"
-```
-
-Choose an MP3 bitrate:
-
-```bash
-yt2mp3 "https://www.youtube.com/watch?v=VIDEO_ID" -q 320
-```
-
-Save directly into a Spotify Local Files folder:
-
-```bash
-yt2mp3 "https://www.youtube.com/watch?v=VIDEO_ID" -o "$HOME/Music/YouTube Local Files"
-```
-
-Download YouTube as FLAC or MP4:
-
-```bash
-yt2mp3 "https://www.youtube.com/watch?v=VIDEO_ID" --flac
-yt2mp3 "https://www.youtube.com/watch?v=VIDEO_ID" --mp4
-```
-
-Download from other supported platforms:
-
-```bash
-yt2mp3 "https://soundcloud.com/artist/track-name"
-yt2mp3 "https://x.com/user/status/12345"
-yt2mp3 "https://www.instagram.com/p/POST_ID/"
-```
-
-Instagram carousel options:
-
-```bash
-# First item only, which is the default
-yt2mp3 "https://www.instagram.com/p/POST_ID/"
-
-# All carousel items
-yt2mp3 "https://www.instagram.com/p/POST_ID/" --ig-all
-
-# Specific carousel items
-yt2mp3 "https://www.instagram.com/p/POST_ID/" --ig-index 1,3-4
-```
-
-If YouTube asks yt-dlp to sign in or confirm you are not a bot, pass browser cookies explicitly:
-
-```bash
-yt2mp3 "https://www.youtube.com/watch?v=VIDEO_ID" --cookies-from-browser chrome
-yt2mp3 "https://www.youtube.com/watch?v=VIDEO_ID" --cookies-from-browser safari
-```
-
-## Personal Chrome extension
-
-The `extension/` folder contains a Chrome side panel for the existing downloader. It reads the video in your active YouTube tab and lets you:
-
-- Set millisecond start/end times such as `0:01.456`, drag the sliders, or use the current playback position.
-- Fine-tune either boundary with ± buttons in 1, 10 or 100 millisecond steps. In a time field, ↑/↓ uses the selected step, Shift uses 100 ms, and Option uses 1 ms.
-- Preview a clip in the YouTube player.
-- Save a clip or the full video as MP3, FLAC or MP4.
-- Choose MP3 bitrate, follow download progress, and reveal the finished file in Finder.
-- For MP4, turn on **Include subtitles** to burn English captions into the video. This works for full videos and trimmed clips. Creator captions take priority, with automatic captions as a fallback. If no English captions are available, the download reports that instead of silently leaving them out.
-
-### Install on macOS
-
-After installing the requirements above, register the local helper:
-
-```bash
-./venv/bin/python scripts/install_chrome_helper.py
-```
-
-In Chrome, open `chrome://extensions`, enable Developer mode, click **Load unpacked**, and select this project's `extension` folder. Pin **yt2mp3 · Clip & save** from the extensions menu. Open a YouTube video and click the pinned icon.
-
-Chrome starts the helper on demand. You do not need a terminal or local web server running. Downloads continue if you close the panel, but keep Chrome open until they finish. The panel remembers your format/bitrate and most recent download.
-
-The helper saves to the same `~/Downloads/YouTube_MP3`, `YouTube_FLAC` and `YouTube_MP4` folders as the CLI. Duplicate downloads get numbered filenames. Clips download the source first, then use FFmpeg to cut precisely; video clips are re-encoded as H.264/AAC. FLAC cannot restore detail absent from YouTube's compressed audio. Active live streams are unsupported.
-
-The installer copies the Python helper and downloader to `~/Library/Application Support/yt2mp3` because macOS may prevent Chrome from launching a helper in Documents. It uses the existing pipx yt2mp3 Python environment when available, otherwise the repo's virtualenv. The registration file is `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/local.yt2mp3.json`. Its allowed origin is restricted to this extension's fixed ID.
-
-After Python changes, rerun the installer. After extension changes, click **Reload** on its card in `chrome://extensions`. If the panel reports that the helper is disconnected, expand its setup instructions for the error and click **Retry** after fixing it.
-
-To uninstall, remove the extension in Chrome and delete the registration file and the `~/Library/Application Support/yt2mp3` helper directory. This leaves downloaded media and the CLI intact.
-
-### Verify
-
-```bash
-./venv/bin/python -m unittest discover -s tests -v
-node --test tests/test_extension.mjs
-```
-
-The tests run FFmpeg against generated media in all three formats, check clip lengths and full-file preservation, exercise the native messaging protocol, and check invalid requests and duplicate filenames. They do not depend on YouTube being available.
-
-## Local Web UI
-
-Run the local server:
-
-```bash
-python web_server.py
-```
-
-Or, after `python -m pip install -e .`:
-
-```bash
-yt2mp3-web
-```
-
-Then open:
-
-```text
-http://127.0.0.1:8008/
-```
-
-The web UI writes finished files under the repo-local `downloads/` directory. That folder is intentionally gitignored.
-
-## Audio trimmer
-
-Open `http://127.0.0.1:8008/trimmer` after starting the web server, or choose **Trim audio** from the downloader.
-
-- Choose a full track from the saved Stream Deck pack, or add your own audio files.
-- Drag the orange IN/OUT handles, type exact seconds, or nudge either boundary by 0.1 seconds.
-- Preview the cut, loop it, or listen from the cursor to hear surrounding audio.
-- Zoom around a cut or use the full-track overview to navigate.
-- Download a 320 kbps MP3 or an uncompressed WAV. The original file stays untouched.
-
-The trimmer runs in the browser. Web Audio owns decoding and playback; the selected sample range is passed to a worker for MP3/WAV export. No audio is uploaded. Browser storage remembers each track's latest selection when available. Playback and export use the same selection. MP3 adds encoder padding; WAV has the exact selected sample count.
-
-### Share with someone else
-
-Build a portable copy with all nine full tracks included:
-
-```bash
-python3 scripts/build_portable_trimmer.py
-```
-
-Send `downloads/Sound-Cut-share.zip`. The recipient extracts it and opens **Sound Cut.html** in a desktop browser. It works offline, with no Python, FFmpeg, or server setup. They can also add their own audio files. The full videos remain in the original sound pack; the trimmer bundle includes the full audio only.
-
-The builder reads `downloads/stream-deck-sounds/sources-and-timestamps.json` and embeds its full audio files and original cut presets. The server uses that same manifest for its library. Without the saved pack, the server's trimmer still accepts imported files.
-
-Source UI files live in `frontend/trimmer.html` and `frontend/assets/trimmer/`. The vendored, unmodified [lamejs 1.2.1 encoder](https://github.com/zhuker/lamejs) uses LAME under the LGPL; its license notice is in `frontend/assets/trimmer/vendor/LICENSE`.
-
-## Default Output Locations
-
-When no output directory is provided, the CLI uses:
-
-| Platform / mode | Output folder |
+| You give it | You get |
 | --- | --- |
-| YouTube MP3 | `~/Downloads/YouTube_MP3/` |
-| YouTube FLAC | `~/Downloads/YouTube_FLAC/` |
-| YouTube MP4 | `~/Downloads/YouTube_MP4/` |
-| SoundCloud MP3 | `~/Downloads/SoundCloud_MP3/` |
-| X/Twitter MP4 | `~/Downloads/Twitter_Videos/` |
-| Instagram media | `~/Downloads/Instagram/` |
+| A YouTube or SoundCloud link | MP3 (default), M4A, FLAC, WAV, or MP4 with `-f mp4` |
+| A TikTok, X, Instagram or other video link | MP4 (default), or just the audio with `-f mp3` |
+| A TikTok slideshow (photo post) | Every image, plus the sound when TikTok offers it. Pick slides with `--slides 1,5`; skip the sound with `--no-sound` |
+| An account, channel or playlist | Everything on it, the newest N with `-n N` (any number), or picked items with `--items 1,3-5` |
+| The same account again with `--new-only` | Only posts you haven't downloaded yet |
 
-## Spotify Local Files Workflow
+What it can't do:
 
-1. Download MP3s into a stable folder, for example `~/Music/YouTube Local Files`.
-2. Open Spotify settings.
-3. Enable Local Files.
-4. Add the folder that contains the downloaded MP3s.
-5. Add tracks from Spotify's Local Files view into normal playlists.
+- Private posts, or posts that need a login, unless you pass `--cookies chrome` (or `safari`, `firefox`) to use your browser's session.
+- Instagram without a login, mostly. Instagram blocks anonymous downloads for most posts.
+- Images from X or Instagram photo posts. yt-dlp only handles their video.
+- Live streams that are still live.
+- DRM-protected services (Spotify, Netflix, Apple Music and similar).
+- Make audio better than the source. FLAC and 320 kbps MP3 preserve what YouTube sent; they can't add back detail it never had.
 
-This repo does not write Spotify metadata or sync anything to Spotify. It only creates local audio/video files.
+## Install
 
-## Maintenance Notes
-
-`yt-dlp` needs frequent updates because supported sites change their markup and extraction rules. If downloads start failing unexpectedly, update the environment that runs your `yt2mp3` command.
-
-For a pipx installation:
+Needs [uv](https://docs.astral.sh/uv/), FFmpeg, and Deno (YouTube's anti-bot challenges run in it).
 
 ```bash
-pipx runpip yt2mp3 install --upgrade "yt-dlp[default]>=2026.8.19"
+brew install uv ffmpeg deno
+git clone https://github.com/ruari8/youtube-to-mp3-converter.git yt2mp3
+cd yt2mp3
+uv tool install --force .
 ```
 
-For the repo's virtualenv:
+That puts `yt2mp3` on your PATH. Rerun the last line after pulling changes.
+
+## Use
 
 ```bash
-source venv/bin/activate
-python -m pip install --upgrade -r requirements.txt
+yt2mp3 "https://youtu.be/dQw4w9WgXcQ"                         # MP3
+yt2mp3 "https://youtu.be/dQw4w9WgXcQ" -f flac                 # lossless
+yt2mp3 "https://youtu.be/dQw4w9WgXcQ" -b 320 -o ~/Music/Local # 320 kbps, into a folder Spotify watches
+yt2mp3 "https://www.tiktok.com/@user/video/123"               # MP4
+yt2mp3 "https://www.tiktok.com/@user/video/123" -f mp3        # just the sound
+yt2mp3 "https://www.tiktok.com/@user/photo/123"               # slideshow images (+ sound)
+yt2mp3 "https://www.tiktok.com/@user/photo/123" --slides 1 --no-sound   # just the first image
+yt2mp3 "https://www.tiktok.com/@user/photo/123" --slides 2-4,-1         # slides 2 to 4 and the last one
+yt2mp3 "https://www.tiktok.com/@user" -n 10                   # newest 10 posts on an account
+yt2mp3 "https://www.tiktok.com/@user" --new-only              # everything you don't already have
+yt2mp3 "https://x.com/user/status/123" "https://youtu.be/…"   # several links at once
 ```
 
-Updating Homebrew's `yt-dlp` or the repo's virtualenv does not update pipx's copy. The `[default]` extra installs the YouTube challenge solver alongside `yt-dlp`.
+Run `yt2mp3 --help` for every option. `--subs` (MP4 only) embeds English subtitles and also leaves an `.srt` file next to the video.
 
-YouTube's Android VR client can return `HTTP Error 403: Forbidden` after metadata extraction succeeds. [yt-dlp fixed this issue in 2026.08.19](https://github.com/yt-dlp/yt-dlp/issues/17456). Update first if you see this error.
+Files go to `~/Downloads/yt2mp3/<site>/`, with accounts and playlists in their own subfolder. Set `YT2MP3_DIR` to change the root, or use `-o` for a single run. Filenames end with the post's ID, so the same title from two posts never collides.
 
-For YouTube bot-detection errors, common fixes are:
+## Web page
 
-- Disable VPN/proxy exit nodes temporarily.
-- Try a different network.
-- Use `--cookies-from-browser chrome`, `safari`, or `firefox`.
-- Wait a few minutes and retry if YouTube is rate-limiting the current IP.
+```bash
+yt2mp3 web
+```
+
+Opens `http://127.0.0.1:8008/`: paste a link, pick a format, and download. It saves to the same folders as the command.
+
+`yt2mp3 web --host 0.0.0.0` lets your phone use it over your network. Only do that on a network you trust: anyone on it can start downloads and fetch what you've downloaded through the page.
+
+## Chrome side panel (macOS)
+
+Cut a clip out of the YouTube video you're watching, to the millisecond, and save it as MP3, FLAC or MP4 (optionally with English subtitles burned in).
+
+1. Install yt2mp3 as above, then run `yt2mp3 chrome` once.
+2. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and pick this repo's `extension/` folder.
+3. Pin **yt2mp3 · Clip & save**, open a YouTube video and click it.
+
+Chrome starts the helper itself when you download; nothing needs to stay running. Clips save to `~/Downloads/yt2mp3/YouTube/`. After changing the Python code, run `uv tool install --force .` again; after changing the extension, click **Reload** on its card.
+
+## Changed in 2.0
+
+- Downloads go to `~/Downloads/yt2mp3/<site>/` instead of `~/Downloads/YouTube_MP3` and friends. If Spotify watches an old folder, point it at the new one or pass `-o`.
+- Filenames end with ` [<post id>]`. Spotify shows the embedded title tag, not the filename.
+- `-f mp4` / `-f flac` / `-b 320` replace `--mp4` / `--flac` / `-q 320`; the old spellings still work.
+- Instagram carousels download every item by default; pick with `--items`.
+- `yt2mp3-web` still works; `yt2mp3 web` is the new spelling.
+
+## When downloads break
+
+Sites change constantly and yt-dlp keeps up. Update it first:
+
+```bash
+uv tool upgrade yt2mp3
+```
+
+If YouTube says "Sign in to confirm you're not a bot", yt2mp3 retries once with your Chrome cookies (macOS may ask for keychain access). If it still fails, turn off any VPN or try another network; YouTube blocks most VPN and cloud IPs.
 
 ## Development
 
-Basic checks:
-
 ```bash
-python -m py_compile yt2mp3.py web_server.py
-yt2mp3 --help
-python web_server.py --help
+uv sync                    # creates .venv with dev tools
+uv run pytest              # offline suite: real yt-dlp + FFmpeg against a local server
+uv run pytest -m live      # real downloads from YouTube and TikTok
+node --test tests/extension.test.mjs   # extension time parsing
+uv run ruff check .
 ```
 
-The Chrome helper has automated tests described above. Live downloads also need manual verification because third-party extraction rules can change.
+| Path | What's there |
+| --- | --- |
+| `src/yt2mp3/engine.py` | The only code that talks to yt-dlp: a `Request` in, `Event`s while it runs, a `Result` listing the files written |
+| `src/yt2mp3/slideshow.py` | TikTok photo posts, which yt-dlp lists but can't download |
+| `src/yt2mp3/cli.py`, `web.py`, `chrome.py` | The three front ends |
+| `src/yt2mp3/media.py` | FFmpeg clipping and subtitle burning for the Chrome panel |
+| `extension/` | The Chrome side panel |
+| `soundcut/` | Sound Cut, a separate trimmer/soundboard app hosted at soundeffect.ruari.dev ([its README](soundcut/README.md)) |
 
 ## Legal
 
-Use this for personal archiving and only download content you have permission to download. Respect platform terms and copyright law.
+For personal archiving of content you have the right to download. Respect each platform's terms and copyright law.
