@@ -1,8 +1,9 @@
 """Turn a URL into files on disk.
 
-This is the only module that talks to yt-dlp. The CLI, the local web UI and the
-Chrome helper all describe what they want as a `Request` and receive `Event`s
-while it runs, then a `Result` that lists exactly the files that were written.
+The CLI, the local web UI and the Chrome helper all describe what they want as a
+`Request` and receive `Event`s while it runs, then a `Result` that lists exactly
+the files that were written. Audio and video come from yt-dlp, which only this
+module talks to; posts that can hold pictures go through `gallery`.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from yt_dlp.extractor import gen_extractor_classes
 from yt_dlp.postprocessor import PostProcessor
 from yt_dlp.utils import PlaylistEntries
 
-from yt2mp3 import slideshow
+from yt2mp3 import gallery, slideshow
 
 AUDIO_FORMATS = ("mp3", "m4a", "flac", "wav")
 FORMATS = ("auto", *AUDIO_FORMATS, "mp4")
@@ -51,7 +52,7 @@ class Request:
     new_only: bool = False
     subtitles: bool = False
     cookies_from_browser: str | None = None
-    slides: str | None = None  # Slideshows: which images, e.g. "1,5" or "2-4" or "-1" (last).
+    slides: str | None = None  # Slideshows and carousels: which slots, e.g. "1,5" or "2-4" or "-1" (last).
     sound: bool = True  # Slideshows: also save the soundtrack.
 
     def __post_init__(self) -> None:
@@ -169,6 +170,86 @@ def download(request: Request, listener: Listener = lambda event: None) -> Resul
     missing = [tool for tool in ("ffmpeg", "ffprobe") if not shutil.which(tool)]
     if missing:
         raise DownloadFailed(f"{' and '.join(missing)} not found. Install FFmpeg: brew install ffmpeg")
+    # Pictures only make sense when no particular audio or video format was asked for.
+    source = gallery.find(request.url) if request.format == "auto" else None
+    if source is None or request.subtitles:
+        return _download_media(request, listener)
+    if gallery.goes_first(source, site_of(request.url)):
+        return _pictures_then_media(request, source, listener)
+    return _media_then_pictures(request, source, listener)
+
+
+def _pictures_then_media(request: Request, source: gallery.Source, listener: Listener) -> Result:
+    outcome = _download_pictures(request, source, listener)
+    # yt-dlp may skip pictures when it counts, so it can't be trusted to find the slot that was asked for.
+    if outcome.found or gallery.picks_slots(request, source):
+        return _pictures_result(request, outcome, listener)
+    held: list[Event] = []
+    try:
+        result = _download_media(request, lambda event: _hold_problems(event, held, listener))
+    except DownloadFailed as error:
+        if not outcome.errors:
+            raise
+        raise DownloadFailed(outcome.errors[0]) from error
+    for event in held:
+        listener(event)
+    for message in outcome.errors:
+        listener({"type": "warning", "message": f"Any pictures were skipped. {message}"})
+    return result
+
+
+def _hold_problems(event: Event, held: list[Event], listener: Listener) -> None:
+    """Keep back complaints from one downloader that won't matter if the other can handle the link."""
+    held.append(event) if event["type"] in ("warning", "error") else listener(event)
+
+
+def _pictures_result(request: Request, outcome: gallery.Outcome, listener: Listener) -> Result:
+    for message in outcome.errors:
+        listener({"type": "error", "message": message})
+    if not outcome.files and (outcome.errors or not request.new_only):
+        raise DownloadFailed((outcome.errors or ["Nothing was downloaded."])[0])
+    return Result(outcome.files, outcome.errors)
+
+
+def _media_then_pictures(request: Request, source: gallery.Source, listener: Listener) -> Result:
+    held: list[Event] = []
+    try:
+        result = _download_media(request, lambda event: _hold_problems(event, held, listener))
+    except DownloadFailed:
+        outcome = _download_pictures(request, source, listener)
+        if outcome.found or outcome.walled:
+            return _pictures_result(request, outcome, listener)
+        for event in held:
+            listener(event)
+        raise
+    for event in held:
+        listener(event)
+    return result
+
+
+def _download_pictures(request: Request, source: gallery.Source, listener: Listener) -> gallery.Outcome:
+    try:
+        outcome = gallery.download(request, source, default_root(), listener)
+        if not gallery.needs_login(source, outcome):
+            return outcome
+        name = SITE_NAMES.get(source.category.capitalize(), source.category.capitalize())
+        browser = request.cookies_from_browser
+        if not browser:
+            browser = "chrome"
+            listener({"type": "warning", "message": f"{name} wants a login. Retrying with your Chrome cookies…"})
+            outcome = gallery.download(replace(request, cookies_from_browser=browser), source, default_root(), listener)
+    except ValueError as error:
+        raise DownloadFailed(str(error)) from None
+    if gallery.needs_login(source, outcome):
+        outcome.walled = True
+        outcome.errors = [f"{name} wouldn't show this post. Check you're logged in to {name} in "
+                          f"{browser.capitalize()} and can open the link there, or name another browser with "
+                          f"--cookies. ({outcome.errors[0]})"]
+    return outcome
+
+
+def _download_media(request: Request, listener: Listener) -> Result:
+    """Audio and video, plus TikTok slideshows, through yt-dlp."""
     result = _run(request, listener)
     if not result.files and (unsupported := _unsupported_photo_link(result.errors)):
         # A short link (vm.tiktok.com/…) resolved to a /photo/ URL inside yt-dlp.

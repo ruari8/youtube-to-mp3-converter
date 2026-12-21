@@ -39,3 +39,17 @@ def test_tiktok_slideshow_single_slide_without_sound():
     url = "https://www.tiktok.com/@themazziehq/photo/7701048758796061975?is_from_webapp=1&sender_device=pc"
     result = engine.download(Request(url, slides="1", sound=False))
     assert [path.name[-7:] for path in result.files] == [" 01.jpg"]
+
+
+def test_x_pictures_pick_slots_without_a_login():
+    result = engine.download(Request("https://x.com/perrypumas/status/894001459754180609", items="1,-1"))
+    assert [path.name[-7:] for path in result.files] == [" 01.jpg", " 04.jpg"]
+
+
+def test_picture_only_post_on_a_site_yt_dlp_tries_first():
+    assert suffixes(engine.download(Request("https://bsky.app/profile/bsky.app/post/3n4xmoj7k2c26"))) == [".jpg"]
+
+
+def test_link_straight_to_an_x_image():
+    [saved] = engine.download(Request("https://pbs.twimg.com/media/DGghkJwUwAAM42D?format=jpg&name=small")).files
+    assert (saved.parent.name, saved.name) == ("X", "DGghkJwUwAAM42D.jpg")

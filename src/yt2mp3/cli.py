@@ -17,6 +17,8 @@ examples:
   yt2mp3 https://www.tiktok.com/@user/video/123 -f mp3   just the audio
   yt2mp3 https://www.tiktok.com/@user/photo/123          slideshow: every image + the sound
   yt2mp3 https://www.tiktok.com/@user/photo/123 --slides 1,5 --no-sound
+  yt2mp3 "https://www.instagram.com/p/ABC/" --items 1,5  carousel: the picture in slot 1, the video in slot 5
+  yt2mp3 https://x.com/user/status/123                   every picture and video in a post
   yt2mp3 https://www.tiktok.com/@user -n 10              latest 10 posts from an account
   yt2mp3 https://www.tiktok.com/@user --new-only         everything not already downloaded
   yt2mp3 "https://youtube.com/playlist?list=..." --items 1,3-5
@@ -30,16 +32,17 @@ other commands:
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="yt2mp3", epilog=EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter,
-        description="Save audio, video and slideshows from YouTube, TikTok, SoundCloud, X, Instagram "
+        description="Save audio, video and pictures from YouTube, TikTok, SoundCloud, X, Instagram "
                     "and 1,800+ other sites.")
     p.add_argument("urls", nargs="+", metavar="URL", help="a post, video, playlist, or account page")
     p.add_argument("-f", "--format", choices=engine.FORMATS, default="auto",
-                   help="auto (default) picks mp3 for music sites, mp4 for everything else")
+                   help="auto (default) picks mp3 for music sites, and pictures and mp4 for everything else")
     p.add_argument("-b", "--bitrate", type=int, choices=engine.BITRATES, default=192, help="MP3 bitrate in kbps")
     p.add_argument("-o", "--output", type=Path, help=f"save here (default: {engine.default_root()}/<site>)")
     p.add_argument("-n", "--limit", type=int, metavar="N", help="accounts/playlists: only the first N (newest) posts")
-    p.add_argument("--items", metavar="SPEC", help="accounts/playlists/carousels: pick items, e.g. 1,3-5")
-    p.add_argument("--slides", metavar="SPEC", help="slideshows: which images, e.g. 1,5 or 2-4 or -1 (last)")
+    p.add_argument("--items", metavar="SPEC",
+                   help="accounts/playlists: which posts; carousels: which slots, e.g. 1,3-5")
+    p.add_argument("--slides", metavar="SPEC", help="slideshows/carousels: which slots, e.g. 1,5 or 2-4 or -1 (last)")
     p.add_argument("--no-sound", action="store_true", help="slideshows: save the images only")
     p.add_argument("--new-only", action="store_true",
                    help="skip anything already downloaded with --new-only into the same folder")

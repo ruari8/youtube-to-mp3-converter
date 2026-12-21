@@ -220,7 +220,7 @@ def test_items_on_a_single_tiktok_post_mean_slides():
     request = Request("https://www.tiktok.com/@a/photo/7700000000000000001", items="1,5")
     assert (request.slides, request.items) == ("1,5", None)
     with pytest.raises(ValueError, match="Pick slides"):
-        Request("https://www.tiktok.com/@a/photo/7700000000000000001", items="2:10")
+        Request("https://www.tiktok.com/@a/photo/7700000000000000001", items="::2")
     assert Request("https://www.tiktok.com/@a", items="1,5").items == "1,5"
 
 
