@@ -30,12 +30,12 @@ def image_urls(post: dict[str, Any]) -> list[list[str]]:
 
 
 def pick(spec: str | None, count: int) -> list[int]:
-    """1-based slide numbers chosen by `spec`: "1,5", "2-4", "3-" (3 to the end), "-1" (the last one)."""
+    """1-based slide numbers chosen by `spec`: "1,5", "2-4" or "2:4", "3-" (3 to the end), "-1" (the last)."""
     if not spec:
         return list(range(1, count + 1))
     chosen: list[int] = []
     for part in spec.replace(" ", "").split(","):
-        match = re.fullmatch(r"(-?\d+)|(\d+)-(\d*)", part)
+        match = re.fullmatch(r"(-?\d+)|(\d+)[-:](\d*)", part)
         if not match:
             raise ValueError(f"Pick slides like 1,5 or 2-4 or -1 (not {part!r}).")
         if match[1]:

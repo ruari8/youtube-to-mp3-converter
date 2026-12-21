@@ -90,7 +90,7 @@
       <label class="check" id="subs-field"><input id="subtitles" type="checkbox"> English subtitles</label>
     </div>
     <details>
-      <summary>Accounts, playlists and slideshows</summary>
+      <summary>Accounts, playlists and carousels</summary>
       <div class="row">
         <label class="field">Newest posts only
           <input id="limit" type="number" min="1" placeholder="All">
@@ -101,10 +101,10 @@
       </div>
       <label class="check"><input id="new-only" type="checkbox"> Skip posts I've already downloaded</label>
       <div class="row">
-        <label class="field">Slideshow images
+        <label class="field">Carousel slots
           <input id="slides" type="text" placeholder="All, or e.g. 1,5 or 2-4">
         </label>
-        <label class="check"><input id="no-sound" type="checkbox"> Images only, no sound</label>
+        <label class="check"><input id="no-sound" type="checkbox"> TikTok: images only, no sound</label>
       </div>
     </details>
     <button class="primary" id="go" type="submit">Download</button>
@@ -118,7 +118,7 @@
 const $ = (id) => document.getElementById(id);
 const format = () => document.querySelector('input[name=format]:checked').value;
 const hints = {
-  auto: 'MP3 for YouTube and SoundCloud, MP4 video for everything else. TikTok slideshows save every image.',
+  auto: 'MP3 for YouTube and SoundCloud, pictures and MP4 video for everything else.',
   mp3: 'Plays anywhere, including Spotify Local Files. Tagged with title, artist and cover art.',
   m4a: 'AAC audio. Small and good quality on Apple devices.',
   flac: 'Lossless copy of the decoded audio. It cannot restore quality the source never had.',
