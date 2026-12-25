@@ -22,7 +22,11 @@ yt2mp3-web = "yt2mp3.web:entry"
 Source = "https://github.com/ruari8/youtube-to-mp3-converter"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.8"]
+dev = [
+    "pytest>=8",
+    "pytest-xdist>=3.6",
+    "ruff>=0.8",
+]
 
 [build-system]
 requires = ["hatchling"]
