@@ -15,6 +15,13 @@ AAC = ["-c:a", "aac", "-aac_coder", "twoloop", "-b:a", "96k"]
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-bf", "3"]
 
 
+def without_keyframe_table(path: Path) -> None:
+    """Make every frame claim to be a keyframe, so a seek can land on one that depends on earlier frames."""
+    data = path.read_bytes()
+    assert data.count(b"stss") == 1
+    path.with_stem(f"{path.stem}_bad_index").write_bytes(data.replace(b"stss", b"free"))
+
+
 @pytest.fixture(scope="module")
 def sources(tmp_path_factory) -> Path:
     root = tmp_path_factory.mktemp("sources")
@@ -23,74 +30,113 @@ def sources(tmp_path_factory) -> Path:
     ffmpeg("-itsoffset", "2.2", *VIDEO, "-itsoffset", "2.9", *NOISE, "-map", "0", "-map", "1", *X264, *AAC,
            "-g", "9999", "-sc_threshold", "0", "-vf", "select='mod(n,3)+gt(mod(n,17),9)'", "-fps_mode", "vfr",
            str(root / "awkward.mp4"))
+    without_keyframe_table(root / "awkward.mp4")
+    # Hard cuts get I-frames, but later frames may still depend on what came before those.
+    ffmpeg(*VIDEO, *X264, "-x264-params", "keyint=9999:min-keyint=9999:scenecut=60:ref=5",
+           "-vf", "negate=enable='mod(floor(t/3),2)'", str(root / "i_frames.mp4"))
+    without_keyframe_table(root / "i_frames.mp4")
+    ffmpeg(*VIDEO, "-c:v", "mpeg4", "-g", "9999", "-bf", "0", str(root / "mpeg4.mp4"))
+    without_keyframe_table(root / "mpeg4.mp4")
     ffmpeg(*VIDEO, *X264, "-g", "60", str(root / "silent.mp4"))
-    ffmpeg(*NOISE, str(root / "noise.flac"))
-    # Without its keyframe table every frame claims to be one, so a seek lands where nothing can be decoded.
-    data = (root / "awkward.mp4").read_bytes()
-    assert data.count(b"stss") == 1
-    (root / "bad_index.mp4").write_bytes(data.replace(b"stss", b"free"))
+    # Files whose picture changes after 1.5 s, without re-encoding.
+    changes = {"start": ("160x90", "tv", "bt709"), "size": ("320x180", "tv", "bt709"),
+               "range": ("160x90", "pc", "bt709"), "matrix": ("160x90", "tv", "smpte170m")}
+    for name, (size, color_range, matrix) in changes.items():
+        ffmpeg("-f", "lavfi", "-t", "1.5" if name == "start" else "13.5", "-i", f"testsrc2=size={size}:rate=30",
+               *X264, "-g", "30", "-pix_fmt", "yuv420p", "-vf",
+               f"setparams=range={color_range}:colorspace={matrix}:color_primaries=bt709:color_trc=bt709",
+               str(root / f"part_{name}.mp4"))
+        (root / "list.txt").write_text(f"file part_start.mp4\nfile part_{name}.mp4\n")
+        ffmpeg("-f", "concat", "-i", str(root / "list.txt"), "-c", "copy", str(root / f"changes_{name}.mp4"))
+    # A hole in the picture data around 12.5 s.
+    data = bytearray((root / "silent.mp4").read_bytes())
+    start, end = data.index(b"mdat") + 8, data.index(b"moov")
+    hole = start + (end - start) * 83 // 100
+    data[hole:hole + 4000] = bytes(4000)
+    (root / "damaged.mp4").write_bytes(data)
     (root / "captions.srt").write_text("1\n00:00:00,000 --> 00:00:12,500\nFirst\n\n"
                                        "2\n00:00:12,700 --> 00:00:14,000\nSecond\n")
     return root
 
 
 @pytest.fixture
-def runs(monkeypatch) -> list[list[str]]:
-    """Every ffmpeg command `render` runs."""
-    commands, run = [], subprocess.run
+def cuts(monkeypatch) -> list[bool]:
+    """For every cut `render` makes: whether it started decoding near the clip. Checks of single frames don't count."""
+    starts, run = [], subprocess.run
 
     def spy(command, **options):
-        if command[0] == "ffmpeg":
-            commands.append(command)
+        if command[0] == "ffmpeg" and "showinfo" not in command:
+            starts.append("-ss" in command[:command.index("-i")])
         return run(command, **options)
 
     monkeypatch.setattr(subprocess, "run", spy)
-    return commands
+    return starts
 
 
 def assert_same_as_decoding_from_zero(monkeypatch, source, tmp_path, start, end, **options):
-    suffix = ".flac" if source.suffix == ".flac" else ".mp4"
-    near, zero = tmp_path / f"near{suffix}", tmp_path / f"zero{suffix}"
+    near, zero = tmp_path / "near.mp4", tmp_path / "zero.mp4"
     media.render(source, near, clip=media.Clip(start, end), **options)
     with monkeypatch.context() as patch:
         patch.setattr(media, "PREROLL", 10**9)
         media.render(source, zero, clip=media.Clip(start, end), **options)
     assert near.read_bytes() == zero.read_bytes()
+    assert not list(tmp_path.glob(".yt2mp3-*"))
 
 
 @pytest.mark.parametrize(("name", "captions"), [
-    ("plain.mp4", False), ("awkward.mp4", True), ("silent.mp4", False), ("noise.flac", False)])
+    ("plain.mp4", False), ("awkward.mp4", True), ("silent.mp4", False), ("i_frames.mp4", False)])
 @pytest.mark.parametrize(("start", "end"), [
     (12.012, 13),  # On a keyframe of the plain video.
     (12.0119, 13),  # Just before it.
     (14.123, 15),  # Up to the end.
 ])
 def test_far_clip_starts_decoding_nearby_and_changes_nothing(
-        monkeypatch, runs, sources, tmp_path, name, captions, start, end):
+        monkeypatch, cuts, sources, tmp_path, name, captions, start, end):
     options = {"burn_subtitles": sources / "captions.srt"} if captions else {}
     assert_same_as_decoding_from_zero(monkeypatch, sources / name, tmp_path, start, end, **options)
-    near, zero = runs
-    assert float(near[near.index("-ss", 0, near.index("-i")) + 1]) >= 2
-    assert "-ss" not in zero[:zero.index("-i")]
+    assert cuts == [True, False]
 
 
-def test_bad_index_never_loses_the_start_of_the_clip(monkeypatch, runs, sources, tmp_path):
-    assert_same_as_decoding_from_zero(monkeypatch, sources / "bad_index.mp4", tmp_path, 12.5, 13.5)
-    assert len(runs) == 3  # The seek, the retry from 0:00, and the comparison.
+@pytest.mark.parametrize("name", [
+    "changes_size.mp4", "changes_range.mp4", "changes_matrix.mp4",  # The output takes after the file's first frame.
+    "awkward_bad_index.mp4", "i_frames_bad_index.mp4", "mpeg4_bad_index.mp4",  # Nothing to start from near the clip.
+    "mpeg4.mp4",  # Its decoder can't be trusted to notice.
+])
+def test_clips_that_need_the_start_of_the_file_decode_from_zero(monkeypatch, cuts, sources, tmp_path, name):
+    assert_same_as_decoding_from_zero(monkeypatch, sources / name, tmp_path, 13.5, 14.5)
+    assert cuts == [False, False]
 
 
-def test_early_clips_and_other_containers_decode_from_zero(runs, sources, tmp_path):
+def test_damaged_video_is_redone_from_zero(monkeypatch, cuts, sources, tmp_path):
+    assert_same_as_decoding_from_zero(monkeypatch, sources / "damaged.mp4", tmp_path, 12, 13.5)
+    assert cuts == [True, False, False]
+
+
+def test_early_clips_other_containers_and_audio_decode_from_zero(cuts, sources, tmp_path):
     media.render(sources / "plain.mp4", tmp_path / "early.mp4", clip=media.Clip(10.9, 11.5))
     ffmpeg("-i", str(sources / "plain.mp4"), "-c", "copy", str(tmp_path / "source.mkv"))
-    runs.clear()
+    ffmpeg(*NOISE, str(tmp_path / "source.flac"))
+    cuts.clear()
     media.render(tmp_path / "source.mkv", tmp_path / "mkv.mp4", clip=media.Clip(12, 13))
-    media.render(sources / "plain.mp4", tmp_path / "from_mp4.mp3", clip=media.Clip(12, 13))
-    assert len(runs) == 2 and all("-ss" not in run[:run.index("-i")] for run in runs)
+    media.render(tmp_path / "source.flac", tmp_path / "flac.mp3", clip=media.Clip(12, 13))
+    media.render(sources / "plain.mp4", tmp_path / "plain.mp3", clip=media.Clip(12, 13))
+    assert cuts == [False, False, False]
 
 
-def test_render_never_replaces_a_file(sources, tmp_path):
-    existing = tmp_path / "out.mp4"
-    existing.write_text("keep me")
-    with pytest.raises(RuntimeError, match="already exists"):
+@pytest.mark.parametrize("moment", ["before", "while measuring", "while cutting"])
+def test_render_never_replaces_a_file(monkeypatch, sources, tmp_path, moment):
+    existing, run, seen = tmp_path / "out.mp4", subprocess.run, []
+    if moment == "before":
+        existing.write_text("keep me")
+
+    def spy(command, **options):
+        now = "while measuring" if command[0] == "ffprobe" else "while cutting"
+        if now == moment and "showinfo" not in command and not seen:
+            seen.append(existing.write_text("keep me"))
+        return run(command, **options)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    with pytest.raises(RuntimeError, match="exists"):
         media.render(sources / "plain.mp4", existing, clip=media.Clip(12, 13))
     assert existing.read_text() == "keep me"
+    assert list(tmp_path.iterdir()) == [existing]
