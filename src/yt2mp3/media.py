@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 import re
 import subprocess
@@ -101,10 +100,14 @@ def render(source: Path, destination: Path, *, clip: Clip | None = None, bitrate
         with tempfile.TemporaryDirectory(prefix=".yt2mp3-", dir=destination.parent) as work:
             attempt = Path(work).resolve() / destination.name
             if not subprocess.run([*quick, str(attempt)], capture_output=True).returncode:
-                # Linking never replaces a file. If it can't be done, the command below runs, and refuses one too.
-                with contextlib.suppress(OSError):
-                    os.link(attempt, destination)
+                try:
+                    os.link(attempt, destination)  # Never replaces a file.
                     return
+                except FileExistsError:
+                    # Not left to the command below: some FFmpeg versions keep the file but report success.
+                    raise RuntimeError(f"{destination} already exists.") from None
+                except OSError:
+                    pass  # This drive has no links.
     result = subprocess.run(command + [str(destination.resolve())], capture_output=True, text=True,
                             cwd=burn_subtitles.parent if burn_subtitles else None)
     if result.returncode:

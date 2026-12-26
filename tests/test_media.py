@@ -1,3 +1,4 @@
+import contextlib
 import errno
 import os
 import subprocess
@@ -182,3 +183,11 @@ def test_render_never_replaces_a_file(monkeypatch, sources, tmp_path, moment):
         media.render(sources / "plain.mp4", existing, clip=media.Clip(12, 13))
     assert existing.read_text() == "keep me"
     assert list(tmp_path.iterdir()) == [existing]
+
+
+def test_original_command_keeps_an_existing_file(sources, tmp_path):
+    existing = tmp_path / "out.mp4"
+    existing.write_text("keep me")
+    with contextlib.suppress(RuntimeError):  # FFmpeg 9.1 fails here; 8.0.1 exits as if all went well.
+        media.render(sources / "plain.mp4", existing, clip=media.Clip(1, 2))
+    assert existing.read_text() == "keep me"
