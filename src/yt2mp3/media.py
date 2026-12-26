@@ -4,8 +4,14 @@ from __future__ import annotations
 
 import os
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+# Seconds decoded before a clip, so decoders have settled by its first frame and sample.
+PREROLL = 10
+# Containers that store exact timestamps. Others (WebM rounds to 1 ms) would shift the audio after a seek.
+SEEKABLE = {".mp4", ".flac"}
 
 
 @dataclass(frozen=True)
@@ -34,11 +40,16 @@ def render(source: Path, destination: Path, *, clip: Clip | None = None, bitrate
 
     Decoding before cutting keeps cuts sample/frame accurate; stream-copy cuts snap to keyframes.
     """
+    if destination.exists():
+        raise RuntimeError(f"{destination} already exists.")
+    seek = 0
     if clip:
         length = duration(source)
         if clip.start >= length or clip.end > length + 0.25:
             raise ValueError(f"The clip must fit within the video ({length:.1f} seconds).")
-    command = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(source)]
+        if source.suffix in SEEKABLE:
+            seek = max(0, int(clip.start) - PREROLL)
+    command = ["-i", str(source)]
     if clip:
         command += ["-ss", str(clip.start), "-t", str(clip.end - clip.start)]
     fmt = destination.suffix[1:]
@@ -47,15 +58,31 @@ def render(source: Path, destination: Path, *, clip: Clip | None = None, bitrate
                     "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
         if burn_subtitles:
             # A fixed relative name (run from its folder) avoids FFmpeg filter escaping for any title.
-            # The filter sees source timestamps before the output seek, so clipped captions stay in sync.
+            # The filter sees source timestamps (-copyts below keeps them), so clipped captions stay in sync.
             command += ["-vf", f"subtitles={burn_subtitles.name}"]
     else:
         codec = {"mp3": "libmp3lame", "flac": "flac", "m4a": "aac", "wav": "pcm_s16le"}[fmt]
         command += ["-vn", "-map_metadata", "0", "-c:a", codec]
         if fmt == "mp3":
             command += ["-b:a", f"{bitrate}k"]
-    result = subprocess.run(command + [str(destination.resolve())], capture_output=True, text=True,
-                            cwd=burn_subtitles.parent if burn_subtitles else None)
+    command += [str(destination.resolve())]
+
+    def ffmpeg(before: Sequence[str] = (), after: Sequence[str] = ()) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", *before, *command, *after],
+                              capture_output=True, text=True, cwd=burn_subtitles.parent if burn_subtitles else None)
+
+    if seek:
+        # Start decoding near the clip instead of at 0:00, with timestamps as if it had started there. The second
+        # output lists one frame from before the clip: proof that the seek did not land too late.
+        stream = "v" if fmt == "mp4" else "a"
+        result = ffmpeg(["-copyts", "-start_at_zero", "-ss", str(seek)],
+                        ["-map", f"0:{stream}:0", "-to", str(clip.start), f"-frames:{stream}", "1",
+                         "-f", "framecrc", "-"])
+        if not result.returncode and "\n0," in result.stdout:
+            return
+        # A file with a bad index can lose the start of the clip without FFmpeg failing, so do it from 0:00.
+        destination.unlink(missing_ok=True)
+    result = ffmpeg()
     if result.returncode:
         raise RuntimeError(result.stderr[-3000:] or "FFmpeg could not process the file.")
 
