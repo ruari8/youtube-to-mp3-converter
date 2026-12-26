@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import subprocess
@@ -35,42 +36,33 @@ def duration(path: Path) -> float:
     return float(result.stdout.strip())
 
 
-@dataclass(frozen=True)
-class _Frame:
-    codec: str
-    seconds: float
-    is_key: bool
-    look: tuple[str, ...]  # Size, pixel format, colours, HDR metadata: what FFmpeg sets its output up from.
-
-
-def _first_frame(source: Path, seek: int = 0) -> _Frame | None:
-    """The first video frame FFmpeg can decode when it starts `seek` seconds in."""
-    log = subprocess.run(
+def _first_frame(source: Path, seek: int = 0) -> tuple[str, bool, float, list[str]] | None:
+    """The first video frame FFmpeg decodes from `seek`: codec, whether it's a keyframe, time, and size and colours."""
+    result = subprocess.run(
         ["ffmpeg", "-nostdin", "-nostats", "-hide_banner", "-loglevel", "info", "-copyts", "-start_at_zero",
          "-noaccurate_seek", *(["-ss", str(seek)] if seek else []), "-i", str(source),
          "-map", "0:v:0", "-frames:v", "1", "-vf", "showinfo", "-f", "null", "-"],
-        capture_output=True, text=True, errors="replace").stderr
-    codec = re.search(r"^  Stream #0:\d+ -> #0:0 \((\w+)", log, re.M)
-    lines = re.findall(r"^\[Parsed_showinfo_0 @ \w+\] (.*)", log, re.M)
-    frames = [i for i, line in enumerate(lines) if re.match(r"n: *\d", line)]
-    if not codec or not frames:
+        capture_output=True, text=True, errors="replace")
+    codec = re.search(r"^  Stream #0:\d+ -> #0:0 \((\w+)", result.stderr, re.M)
+    info = "\n".join(re.findall(r"^\[Parsed_showinfo_0 @ \w+\] (.*)", result.stderr, re.M))
+    frame = re.search(r"^n: *0 .* pts_time:(-?[\d.]+) .*(fmt:\S+ .*sar:\S+ s:\S+) .*iskey:(\d).*\n((?:(?!n:).*\n)*?)"
+                      r"(color_range:\S+ color_space:\S+ color_primaries:\S+ color_trc:\S+)", info, re.M)
+    if result.returncode or not codec or not frame:
         return None
-    first = lines[frames[0]:(frames + [None])[1]]
-    match = re.search(r" pts_time:(-?[\d.]+) .*(fmt:.* s:\S+) .*iskey:(\d)", first[0])
-    if not match:
-        return None
-    look = [line for line in first[1:] if re.match(r"color_range:|  side data - (?!H\.26)", line)]
-    return _Frame(codec[1], float(match[1]), match[3] == "1", (match[2], *look))
+    time, picture, key, details, colours = frame.groups()
+    side_data = re.findall(r"^  side data - (?!H\.26).*", details, re.M)  # HDR metadata, but not encoder notes.
+    return codec[1], key == "1", float(time), [picture, colours, *side_data]
 
 
-def _can_start_at(source: Path, seek: int, clip: Clip) -> bool:
-    """Whether decoding the video from `seek` gives the same clip as decoding it from 0:00."""
-    first, landing = _first_frame(source), _first_frame(source, seek)
-    return bool(first and landing and landing.codec in SEEKABLE_CODECS
-                # A file with a bad index can send FFmpeg to a frame that depends on earlier ones, or past the clip.
-                and landing.is_key and landing.seconds < clip.start
-                # FFmpeg sizes and colours the whole output like the first frame it sees.
-                and landing.look == first.look)
+def _seek_for(source: Path, start: float) -> int:
+    """Where decoding can begin for a clip at `start`, in whole seconds. 0 unless the checks below pass."""
+    seek = int(start) - PREROLL
+    if seek <= 0 or not (first := _first_frame(source)) or not (landing := _first_frame(source, seek)):
+        return 0
+    codec, is_key, time, look = landing
+    # With a bad index FFmpeg can land on a frame that depends on earlier ones, or past the clip. And it sizes and
+    # colours the whole output like the first frame it sees, so that has to look like the file's first frame.
+    return seek if codec in SEEKABLE_CODECS and is_key and time < start and look == first[3] else 0
 
 
 def render(source: Path, destination: Path, *, clip: Clip | None = None, bitrate: int = 192,
@@ -79,61 +71,44 @@ def render(source: Path, destination: Path, *, clip: Clip | None = None, bitrate
 
     Decoding before cutting keeps cuts sample/frame accurate; stream-copy cuts snap to keyframes.
     """
-    fmt = destination.suffix[1:]
-    seek = 0
     if clip:
         length = duration(source)
         if clip.start >= length or clip.end > length + 0.25:
             raise ValueError(f"The clip must fit within the video ({length:.1f} seconds).")
-        if fmt == "mp4" and source.suffix == ".mp4" and clip.start >= PREROLL + 1:
-            seek = int(clip.start) - PREROLL
-    options = ["-ss", str(clip.start), "-t", str(clip.end - clip.start)] if clip else []
+    command = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(source)]
+    if clip:
+        command += ["-ss", str(clip.start), "-t", str(clip.end - clip.start)]
+    fmt = destination.suffix[1:]
     if fmt == "mp4":
-        options += ["-c:v", "libx264", "-preset", "fast", "-crf", "18",
+        command += ["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "fast", "-crf", "18",
                     "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
         if burn_subtitles:
             # A fixed relative name (run from its folder) avoids FFmpeg filter escaping for any title.
-            # The filter sees source timestamps (-copyts below keeps them), so clipped captions stay in sync.
-            options += ["-vf", f"subtitles={burn_subtitles.name}"]
+            # The filter sees source timestamps before the output seek, so clipped captions stay in sync.
+            command += ["-vf", f"subtitles={burn_subtitles.name}"]
     else:
         codec = {"mp3": "libmp3lame", "flac": "flac", "m4a": "aac", "wav": "pcm_s16le"}[fmt]
-        options += ["-vn", "-map_metadata", "0", "-c:a", codec]
+        command += ["-vn", "-map_metadata", "0", "-c:a", codec]
         if fmt == "mp3":
-            options += ["-b:a", f"{bitrate}k"]
-
-    def ffmpeg(output: Path, *inputs: str, audio: int = 0) -> subprocess.CompletedProcess[str]:
-        maps = ["-map", "0:v:0", "-map", f"{audio}:a:0?"] if fmt == "mp4" else []
-        return subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", *inputs, *maps, *options,
-                               str(output.resolve())], capture_output=True, text=True,
-                              cwd=burn_subtitles.parent if burn_subtitles else None)
-
-    whole = ["-i", str(source)]
-    if seek and _can_start_at(source, seek, clip):
+            command += ["-b:a", f"{bitrate}k"]
+    if clip and fmt == source.suffix[1:] == "mp4" and not burn_subtitles and (seek := _seek_for(source, clip.start)):
+        # Add a first input that starts near the clip, with timestamps as if it had started at 0:00, for the video.
+        # Audio stays on the whole file: AAC decoders make up noise that depends on everything decoded so far.
+        # Stop on any error (-xerror): decoders patch damaged frames from earlier ones.
+        near = ["-xerror", "-copyts", "-start_at_zero", "-ss", str(seek), "-i", str(source)]
+        quick = [*command[:command.index("-i")], *near, *command[command.index("-i"):]]
+        quick[quick.index("0:a:0?")] = "1:a:0?"
         with tempfile.TemporaryDirectory(prefix=".yt2mp3-", dir=destination.parent) as work:
-            attempt = Path(work) / destination.name
-            # Start decoding the video near the clip, with timestamps as if it had started at 0:00. The audio still
-            # does: AAC decoders make up noise that depends on everything decoded so far, and it is cheap to decode.
-            # Decoders patch damaged frames from earlier ones, so on any error (-xerror) leave it to the command below.
-            result = ffmpeg(attempt, "-xerror", "-copyts", "-start_at_zero", "-ss", str(seek), *whole, *whole, audio=1)
-            if not result.returncode:
-                try:
-                    _move_to_new(attempt, destination)
-                except FileExistsError:
-                    raise RuntimeError(f"{destination} already exists.") from None
-                return
-    result = ffmpeg(destination, *whole)
+            attempt = Path(work).resolve() / destination.name
+            if not subprocess.run([*quick, str(attempt)], capture_output=True).returncode:
+                # Linking never replaces a file. If it can't be done, the command below runs, and refuses one too.
+                with contextlib.suppress(OSError):
+                    os.link(attempt, destination)
+                    return
+    result = subprocess.run(command + [str(destination.resolve())], capture_output=True, text=True,
+                            cwd=burn_subtitles.parent if burn_subtitles else None)
     if result.returncode:
         raise RuntimeError(result.stderr[-3000:] or "FFmpeg could not process the file.")
-
-
-def _move_to_new(source: Path, destination: Path) -> None:
-    """Move `source` to `destination`, raising FileExistsError instead of replacing a file."""
-    os.close(os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))  # Reserve the name.
-    try:
-        os.replace(source, destination)
-    except BaseException:
-        destination.unlink(missing_ok=True)
-        raise
 
 
 def move_without_overwriting(source: Path, folder: Path, name: str) -> Path:
@@ -144,7 +119,13 @@ def move_without_overwriting(source: Path, folder: Path, name: str) -> Path:
     while True:
         destination = folder / f"{stem}{'' if index == 1 else f' ({index})'}{suffix}"
         try:
-            _move_to_new(source, destination)
-            return destination
+            os.close(os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))  # Reserve the name.
+            break
         except FileExistsError:
             index += 1
+    try:
+        os.replace(source, destination)
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
+    return destination

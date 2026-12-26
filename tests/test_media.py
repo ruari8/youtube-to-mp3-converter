@@ -1,3 +1,5 @@
+import errno
+import os
 import subprocess
 from pathlib import Path
 
@@ -54,8 +56,6 @@ def sources(tmp_path_factory) -> Path:
     hole = start + (end - start) * 83 // 100
     data[hole:hole + 4000] = bytes(4000)
     (root / "damaged.mp4").write_bytes(data)
-    (root / "captions.srt").write_text("1\n00:00:00,000 --> 00:00:12,500\nFirst\n\n"
-                                       "2\n00:00:12,700 --> 00:00:14,000\nSecond\n")
     return root
 
 
@@ -83,17 +83,14 @@ def assert_same_as_decoding_from_zero(monkeypatch, source, tmp_path, start, end,
     assert not list(tmp_path.glob(".yt2mp3-*"))
 
 
-@pytest.mark.parametrize(("name", "captions"), [
-    ("plain.mp4", False), ("awkward.mp4", True), ("silent.mp4", False), ("i_frames.mp4", False)])
+@pytest.mark.parametrize("name", ["plain.mp4", "awkward.mp4", "silent.mp4", "i_frames.mp4"])
 @pytest.mark.parametrize(("start", "end"), [
     (12.012, 13),  # On a keyframe of the plain video.
     (12.0119, 13),  # Just before it.
     (14.123, 15),  # Up to the end.
 ])
-def test_far_clip_starts_decoding_nearby_and_changes_nothing(
-        monkeypatch, cuts, sources, tmp_path, name, captions, start, end):
-    options = {"burn_subtitles": sources / "captions.srt"} if captions else {}
-    assert_same_as_decoding_from_zero(monkeypatch, sources / name, tmp_path, start, end, **options)
+def test_far_clip_starts_decoding_nearby_and_changes_nothing(monkeypatch, cuts, sources, tmp_path, name, start, end):
+    assert_same_as_decoding_from_zero(monkeypatch, sources / name, tmp_path, start, end)
     assert cuts == [True, False]
 
 
@@ -105,6 +102,45 @@ def test_far_clip_starts_decoding_nearby_and_changes_nothing(
 def test_clips_that_need_the_start_of_the_file_decode_from_zero(monkeypatch, cuts, sources, tmp_path, name):
     assert_same_as_decoding_from_zero(monkeypatch, sources / name, tmp_path, 13.5, 14.5)
     assert cuts == [False, False]
+
+
+def test_captioned_clips_decode_from_zero(monkeypatch, cuts, tmp_path):
+    """The renderer keeps a caption where it first put it, so one that once overlapped another stays higher up."""
+    ffmpeg("-f", "lavfi", "-t", "25", "-i", "color=black:size=640x360:rate=10", *X264, str(tmp_path / "black.mp4"))
+    captions = tmp_path / "captions.srt"
+    captions.write_text("1\n00:00:06,000 --> 00:00:09,500\nFirst cue\n\n"
+                        "2\n00:00:08,000 --> 00:00:23,000\nSecond cue\n")
+    cuts.clear()
+    assert_same_as_decoding_from_zero(monkeypatch, tmp_path / "black.mp4", tmp_path, 20, 22, burn_subtitles=captions)
+    assert cuts == [False, False]
+
+
+@pytest.mark.parametrize("change", [
+    lambda probe: setattr(probe, "stderr", probe.stderr.replace("color_range:", "range=")),
+    lambda probe: setattr(probe, "returncode", 1),
+])
+def test_unreadable_check_decodes_from_zero(monkeypatch, cuts, sources, tmp_path, change):
+    run = subprocess.run
+
+    def newer_ffmpeg(command, **options):
+        result = run(command, **options)
+        if "showinfo" in command:
+            assert "color_range:" in result.stderr
+            change(result)
+        return result
+
+    monkeypatch.setattr(subprocess, "run", newer_ffmpeg)
+    media.render(sources / "plain.mp4", tmp_path / "out.mp4", clip=media.Clip(12, 13))
+    assert cuts == [False]
+
+
+def test_drive_without_links_decodes_from_zero(monkeypatch, cuts, sources, tmp_path):
+    def unsupported(*args):
+        raise OSError(errno.ENOTSUP, "Operation not supported")
+
+    monkeypatch.setattr(os, "link", unsupported)
+    assert_same_as_decoding_from_zero(monkeypatch, sources / "plain.mp4", tmp_path, 12, 13)
+    assert cuts == [True, False, False]
 
 
 def test_damaged_video_is_redone_from_zero(monkeypatch, cuts, sources, tmp_path):
@@ -123,9 +159,9 @@ def test_early_clips_other_containers_and_audio_decode_from_zero(cuts, sources, 
     assert cuts == [False, False, False]
 
 
-@pytest.mark.parametrize("moment", ["before", "while measuring", "while cutting"])
+@pytest.mark.parametrize("moment", ["before", "while measuring", "while cutting", "while saving"])
 def test_render_never_replaces_a_file(monkeypatch, sources, tmp_path, moment):
-    existing, run, seen = tmp_path / "out.mp4", subprocess.run, []
+    existing, run, link, seen = tmp_path / "out.mp4", subprocess.run, os.link, []
     if moment == "before":
         existing.write_text("keep me")
 
@@ -135,7 +171,13 @@ def test_render_never_replaces_a_file(monkeypatch, sources, tmp_path, moment):
             seen.append(existing.write_text("keep me"))
         return run(command, **options)
 
+    def late(*args):
+        if moment == "while saving":
+            existing.write_text("keep me")
+        link(*args)
+
     monkeypatch.setattr(subprocess, "run", spy)
+    monkeypatch.setattr(os, "link", late)
     with pytest.raises(RuntimeError, match="exists"):
         media.render(sources / "plain.mp4", existing, clip=media.Clip(12, 13))
     assert existing.read_text() == "keep me"
