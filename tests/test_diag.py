@@ -1,66 +1,32 @@
 # ruff: noqa
-import array
-import collections
-import hashlib
-import subprocess
-
-from test_media import *  # noqa: F403
-
+import os, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+D = Path(__file__).parent / "diag"
 
 def out(*a):
-    return subprocess.run([str(x) for x in a], capture_output=True, check=True).stdout
+    r = subprocess.run([str(x) for x in a], capture_output=True, text=True)
+    return r.stdout + (r.stderr[-1500:] if r.returncode else "")
 
-
-def test_diag(sources, tmp_path):
-    print(out("ffmpeg", "-version").decode().splitlines()[0])
-    src = sources / "plain.mp4"
-    enc = ("-map 0:v:0 -map 0:a:0? -c:v libx264 -preset fast -crf 18 -pix_fmt yuv420p -c:a aac -b:a 192k "
-           "-movflags +faststart").split()
-    probe = "-map 0:v:0 -to 14.123 -frames:v 1 -f framecrc -".split()
-    cut = ["-ss", "14.123", "-t", str(15 - 14.123)]
-    near = ["-copyts", "-start_at_zero", "-ss", "4"]
-    variants = {"old": ([], []), "new": (near, probe), "new_noprobe": (near, []),
-                "input_only": (["-ss", "4"], None)}
-    keep = {}
-    for name, (before, after) in variants.items():
-        seen = collections.Counter()
-        for _ in range(25):
-            p = tmp_path / f"{name}.mp4"
-            c = cut if after is not None else ["-ss", "10.123", "-t", str(15 - 14.123)]
-            out("ffmpeg", "-nostdin", "-y", "-v", "error", *before, "-i", src, *c, *enc, p, *(after or []))
-            h = hashlib.md5(p.read_bytes()).hexdigest()[:8]
-            v = out("ffmpeg", "-v", "error", "-i", p, "-map", "0:v", "-f", "framemd5", "-")
-            a = out("ffmpeg", "-v", "error", "-i", p, "-map", "0:a", "-f", "s16le", "-")
-            sizes = out("ffprobe", "-v", "error", "-show_entries", "packet=stream_index,pts,dts,duration,size,flags",
-                        "-of", "csv=p=0", p).decode().splitlines()
-            key = (h, hashlib.md5(v).hexdigest()[:8], hashlib.md5(a).hexdigest()[:8])
-            seen[key] += 1
-            keep.setdefault(name, {})[key] = (v.decode().splitlines(), array.array("h", a), sizes)
-        print(name, "file/video/audio hashes", dict(seen))
-    ref = next(iter(keep["old"].values()))
-    for name, group in keep.items():
-        for key, (v, a, sizes) in group.items():
-            dv = [(x, y) for x, y in zip(ref[0], v, strict=False) if x != y]
-            da = [i for i, (x, y) in enumerate(zip(ref[1], a, strict=False)) if x != y]
-            ds = [(x, y) for x, y in zip(ref[2], sizes, strict=False) if x != y]
-            print(name, key[0], "frames", len(ref[0]), len(v), "video diffs", len(dv), dv[:4], "samples", len(ref[1]),
-                  len(a), "audio diffs", len(da), da[:3], da[-3:],
-                  "max", max((abs(ref[1][i] - a[i]) for i in da), default=0),
-                  "packets", len(ref[2]), len(sizes), "packet diffs", len(ds), ds[:6])
-    # What reaches the encoders, before any encoding.
-    for stream, fmt in (("v", ["-f", "framemd5"]), ("a", ["-c:a", "pcm_f32le", "-f", "framemd5"])):
-        got = {}
-        for name, before in (("old", []), ("new", near)):
-            runs = {out("ffmpeg", "-nostdin", "-v", "error", *before, "-i", src, *cut, "-map", f"0:{stream}:0",
-                        *fmt, "-").decode() for _ in range(25)}
-            got[name] = sorted(runs)
-            print("decoded", stream, name, "distinct results", len(runs))
-        a, b = (got[n][0].splitlines() for n in ("old", "new"))
-        diff = [(i, x, y) for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y]
-        print("decoded", stream, "lines", len(a), len(b), "diffs", len(diff), diff[:6])
-    raw = [array.array("f", out("ffmpeg", "-nostdin", "-v", "error", *b, "-i", src, *cut, "-map", "0:a:0",
-                                "-f", "f32le", "-")) for b in ([], near)]
-    d = [i for i, (x, y) in enumerate(zip(*raw, strict=False)) if x != y]
-    print("float samples", len(raw[0]), len(raw[1]), "diffs", len(d), d[:5], d[-3:],
-          "max", max((abs(raw[0][i] - raw[1][i]) for i in d), default=0))
+def test_diag(tmp_path):
+    print(out("ffmpeg", "-version").splitlines()[0])
+    # The fixture that failed, with the encoder's noise substitution on (its default) and off.
+    for pns in ("1", "0"):
+        src = tmp_path / f"pns{pns}.mp4"
+        out("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-t", "15", "-i", "testsrc2=size=160x90:rate=30000/1001", "-f", "lavfi", "-t", "15",
+            "-i", "aevalsrc=0.3*sin(2*PI*(300+40*t)*t):s=44100", "-c:v", "libx264", "-preset", "veryfast", "-bf", "3", "-g", "60",
+            "-c:a", "aac", "-aac_pns", pns, src)
+        near = ["-copyts", "-start_at_zero", "-ss", "4", "-i", src]
+        md5 = {}
+        for name, a in (("old", ["-i", src]), ("audio seeked", near), ("audio from 0", [*near, "-i", src])):
+            md5[name] = out("ffmpeg", "-nostdin", "-v", "error", *a, "-ss", "14.123", "-t", "0.877", "-map", f"{a.count('-i') - 1}:a:0", "-f", "framemd5", "-").splitlines()
+        for name, m in md5.items():
+            print(f"aac_pns={pns} {name}: {len(m)} lines, {sum(x != y for x, y in zip(md5['old'], m))} audio frames differ from old")
+    print(out(sys.executable, D / "gen.py"))
+    env_src = str(Path(__file__).parents[1] / "src"); os.environ["PYTHONPATH"] = env_src
+    files = sorted(p for p in (D / "src").iterdir() if p.suffix in (".mp4", ".webm", ".mkv", ".flac", ".m4a", ".opus"))
+    jobs = [("mp4", f) for f in files if f.suffix in (".mp4", ".webm", ".mkv")] + [(e, f) for e in ("flac", "mp3") for f in files if f.name.startswith("a.") or f.suffix == ".flac"]
+    with ThreadPoolExecutor(4) as pool:
+        for (e, f), r in zip(jobs, pool.map(lambda j: out(sys.executable, D / "matrix.py", *j), jobs)):
+            print(e, r.rstrip() or f"{f.name} NOTHING")
     raise AssertionError("diagnostic only")

@@ -8,10 +8,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-# Seconds decoded before a clip, so decoders have settled by its first frame and sample.
+# Seconds decoded before a clip, so the decoder has settled by its first frame.
 PREROLL = 10
-# Containers that store exact timestamps. Others (WebM rounds to 1 ms) would shift the audio after a seek.
-SEEKABLE = {".mp4", ".flac"}
 
 
 @dataclass(frozen=True)
@@ -42,20 +40,18 @@ def render(source: Path, destination: Path, *, clip: Clip | None = None, bitrate
     """
     if destination.exists():
         raise RuntimeError(f"{destination} already exists.")
+    fmt = destination.suffix[1:]
     seek = 0
     if clip:
         length = duration(source)
         if clip.start >= length or clip.end > length + 0.25:
             raise ValueError(f"The clip must fit within the video ({length:.1f} seconds).")
-        if source.suffix in SEEKABLE:
+        if source.suffix == (".mp4" if fmt == "mp4" else ".flac"):
             seek = max(0, int(clip.start) - PREROLL)
-    command = ["-i", str(source)]
-    if clip:
-        command += ["-ss", str(clip.start), "-t", str(clip.end - clip.start)]
-    fmt = destination.suffix[1:]
+    command = ["-ss", str(clip.start), "-t", str(clip.end - clip.start)] if clip else []
     if fmt == "mp4":
-        command += ["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "fast", "-crf", "18",
-                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+        command += ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
         if burn_subtitles:
             # A fixed relative name (run from its folder) avoids FFmpeg filter escaping for any title.
             # The filter sees source timestamps (-copyts below keeps them), so clipped captions stay in sync.
@@ -67,22 +63,30 @@ def render(source: Path, destination: Path, *, clip: Clip | None = None, bitrate
             command += ["-b:a", f"{bitrate}k"]
     command += [str(destination.resolve())]
 
-    def ffmpeg(before: Sequence[str] = (), after: Sequence[str] = ()) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", *before, *command, *after],
-                              capture_output=True, text=True, cwd=burn_subtitles.parent if burn_subtitles else None)
+    def ffmpeg(inputs: Sequence[str], after: Sequence[str] = ()) -> subprocess.CompletedProcess[str]:
+        # Audio comes from the last input.
+        maps = ["-map", "0:v:0", "-map", f"{inputs.count('-i') - 1}:a:0?"] if fmt == "mp4" else []
+        return subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", *inputs, *maps, *command,
+                               *after], capture_output=True, text=True,
+                              cwd=burn_subtitles.parent if burn_subtitles else None)
 
+    whole = ["-i", str(source)]
     if seek:
-        # Start decoding near the clip instead of at 0:00, with timestamps as if it had started there. The second
-        # output lists one frame from before the clip: proof that the seek did not land too late.
+        # Start decoding near the clip instead of at 0:00, with timestamps as if it had started there.
+        inputs = ["-copyts", "-start_at_zero", "-ss", str(seek), *whole]
+        if fmt == "mp4":
+            # A second, unseeked input for the audio: AAC decoders make up noise that depends on everything decoded
+            # so far, so seeking would change it. Decoding audio is cheap. FLAC has no such state.
+            inputs += whole
+        # The extra output lists one frame from before the clip: proof that the seek did not land too late.
         stream = "v" if fmt == "mp4" else "a"
-        result = ffmpeg(["-copyts", "-start_at_zero", "-ss", str(seek)],
-                        ["-map", f"0:{stream}:0", "-to", str(clip.start), f"-frames:{stream}", "1",
-                         "-f", "framecrc", "-"])
+        result = ffmpeg(inputs, ["-map", f"0:{stream}:0", "-to", str(clip.start), f"-frames:{stream}", "1",
+                                 "-f", "framecrc", "-"])
         if not result.returncode and "\n0," in result.stdout:
             return
         # A file with a bad index can lose the start of the clip without FFmpeg failing, so do it from 0:00.
         destination.unlink(missing_ok=True)
-    result = ffmpeg()
+    result = ffmpeg(whole)
     if result.returncode:
         raise RuntimeError(result.stderr[-3000:] or "FFmpeg could not process the file.")
 
